@@ -23,9 +23,16 @@ Deployment, HTTPS, backups, and recovery are in `docs/DEPLOYMENT.md`.
 - Structured JSON logs
 - GitHub Actions for backend tests, frontend lint/build, and Compose config
 
-## Phase 1 does not include
+## Phase 2 includes
 
-Provider calls, token discovery, wallet analytics, social ingestion, signal scoring, paper fills, portfolio accounting, backtests, or the full dashboard pages from spec section 12. Those start in later phases. Section 17 tests for scoring, slippage, and PnL are not written yet because those engines are not implemented.
+- DexScreener, Jupiter price/quote, and public Solana RPC collectors on the Celery worker. No API key.
+- Helius, Birdeye, and X run only when `HELIUS_API_KEY`, `BIRDEYE_API_KEY`, or `X_BEARER_TOKEN` is set. Otherwise their status is `unavailable — needs credentials`.
+- Observations land in `tokens`, `token_snapshots`, `liquidity_snapshots`, `market_events`, `wallet_transactions`, and `social_posts`.
+- `GET /api/v1/tokens` and the dashboard show those stored rows. Prices are omitted when the provider did not send one.
+
+## Still later
+
+Wallet performance scoring, social call extraction, token risk, market regime, and signal scoring are Phase 3. The paper ledger, execution simulator, and risk engine are Phase 4. The full set of dashboard pages is Phase 5. Section 17 tests for scoring, slippage, and PnL wait until those engines exist.
 
 ## Local run (Docker Compose)
 
@@ -34,7 +41,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The API and worker reach Postgres and Redis through `host.docker.internal` (the published ports). That keeps Compose working when the Docker bridge does not forward container-to-container traffic. `extra_hosts` maps that name to the host gateway.
+The API and worker use the host network so they can reach both Postgres and Redis on `127.0.0.1` and the public data providers. The Docker bridge on this environment has no outbound route.
 
 Open [http://127.0.0.1:43123](http://127.0.0.1:43123).
 

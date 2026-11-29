@@ -31,11 +31,12 @@ services:
 
   backend:
     build: ./backend
+    network_mode: host
     environment: &backend_env
       ATLAS_ENV: ${ATLAS_ENV:-development}
       EXECUTION_MODE: paper
-      DATABASE_URL: postgresql+psycopg://atlas:atlas@host.docker.internal:5432/atlas
-      REDIS_URL: redis://host.docker.internal:6379/0
+      DATABASE_URL: postgresql+psycopg://atlas:atlas@127.0.0.1:5432/atlas
+      REDIS_URL: redis://127.0.0.1:6379/0
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-atlas}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-atlas-local-dev}
       SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-change}
@@ -44,11 +45,7 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:43123,http://127.0.0.1:43123}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       RUN_MIGRATIONS: "true"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     restart: unless-stopped
-    ports:
-      - "8741:8741"
     depends_on:
       postgres:
         condition: service_healthy
@@ -82,8 +79,7 @@ services:
         "--loglevel=INFO",
       ]
     restart: unless-stopped
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    network_mode: host
     depends_on:
       redis:
         condition: service_healthy

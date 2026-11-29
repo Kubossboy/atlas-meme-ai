@@ -1,0 +1,176 @@
+"""Collector jobs. They persist provider observations and never invent rows."""
+
+from app.collectors.store import (
+    log_collect,
+    record_provider,
+    session_factory,
+    store_market_rows,
+    store_posts,
+    store_quote,
+    store_wallet_events,
+)
+from app.config import get_settings
+from app.providers.dexscreener import fetch_pairs, fetch_profiles
+from app.providers.http import ProviderRequestError
+from app.providers.jupiter import SOL_MINT, fetch_prices, fetch_sol_quote
+from app.providers.keyed import (
+    NEEDS_CREDENTIALS,
+    fetch_birdeye_price,
+    fetch_helius_transactions,
+    fetch_x_posts,
+)
+from app.providers.solana_rpc import fetch_health, fetch_signatures
+
+
+def _watched() -> list[str]:
+    raw = get_settings().watched_wallets
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def collect_dexscreener(**http_kwargs) -> dict:
+    session = session_factory()()
+    try:
+        mints = fetch_profiles(**http_kwargs)
+        rows, _age = fetch_pairs(mints, **http_kwargs)
+        written = store_market_rows(session, rows)
+        record_provider(session, "dexscreener", "live", f"stored {written} token snapshots")
+        log_collect(session, "dexscreener", "dexscreener collect", {"written": written, "mints": len(mints)})
+        session.commit()
+        return {"written": written, "mints": len(mints)}
+    except ProviderRequestError as exc:
+        record_provider(session, "dexscreener", "unavailable", exc.detail)
+        session.commit()
+        return {"written": 0, "error": exc.detail}
+    finally:
+        session.close()
+
+
+def collect_jupiter(**http_kwargs) -> dict:
+    settings = get_settings()
+    session = session_factory()()
+    try:
+        prices = fetch_prices([SOL_MINT], api_key=settings.jupiter_api_key, **http_kwargs)
+        written = store_market_rows(session, prices)
+        quote = None
+        try:
+            quote = fetch_sol_quote(api_key=settings.jupiter_api_key, **http_kwargs)
+        except ProviderRequestError:
+            quote = None
+        if quote:
+            store_quote(session, quote)
+        record_provider(session, "jupiter", "live", f"stored {written} prices")
+        log_collect(session, "jupiter", "jupiter collect", {"written": written, "quote": bool(quote)})
+        session.commit()
+        return {"written": written, "quote": bool(quote)}
+    except ProviderRequestError as exc:
+        record_provider(session, "jupiter", "unavailable", exc.detail)
+        session.commit()
+        return {"written": 0, "error": exc.detail}
+    finally:
+        session.close()
+
+
+def collect_solana(**http_kwargs) -> dict:
+    settings = get_settings()
+    session = session_factory()()
+    try:
+        health = fetch_health(settings.solana_rpc_url, **http_kwargs)
+        signatures = 0
+        for address in _watched():
+            signatures += store_wallet_events(
+                session,
+                fetch_signatures(address, settings.solana_rpc_url, **http_kwargs),
+            )
+        detail = "rpc healthy" if health["ok"] else f"rpc result {health['result']}"
+        if not _watched():
+            detail = f"{detail}; no watchlist configured"
+        record_provider(session, "solana_rpc", "live" if health["ok"] else "unavailable", detail)
+        log_collect(session, "solana_rpc", "solana collect", {"signatures": signatures})
+        session.commit()
+        return {"ok": health["ok"], "signatures": signatures}
+    except Exception as exc:
+        record_provider(session, "solana_rpc", "unavailable", type(exc).__name__)
+        session.commit()
+        return {"ok": False, "error": type(exc).__name__}
+    finally:
+        session.close()
+
+
+def collect_helius_only(**http_kwargs) -> dict:
+    settings = get_settings()
+    session = session_factory()()
+    try:
+        if not settings.helius_api_key:
+            record_provider(session, "helius", "unavailable", NEEDS_CREDENTIALS)
+            session.commit()
+            return {"detail": NEEDS_CREDENTIALS}
+        written = 0
+        for address in _watched():
+            written += store_wallet_events(
+                session,
+                fetch_helius_transactions(address, settings.helius_api_key, **http_kwargs),
+            )
+        detail = f"stored {written} transactions" if _watched() else "key set; no watchlist configured"
+        record_provider(session, "helius", "live" if _watched() else "unavailable", detail)
+        session.commit()
+        return {"written": written, "detail": detail}
+    except Exception as exc:
+        session.rollback()
+        record_provider(session, "helius", "unavailable", type(exc).__name__)
+        session.commit()
+        return {"error": type(exc).__name__}
+    finally:
+        session.close()
+
+
+def collect_birdeye_only(**http_kwargs) -> dict:
+    settings = get_settings()
+    session = session_factory()()
+    try:
+        if not settings.birdeye_api_key:
+            record_provider(session, "birdeye", "unavailable", NEEDS_CREDENTIALS)
+            session.commit()
+            return {"detail": NEEDS_CREDENTIALS}
+        price = fetch_birdeye_price(SOL_MINT, settings.birdeye_api_key, **http_kwargs)
+        written = store_market_rows(session, [price] if price else [])
+        record_provider(session, "birdeye", "live" if written else "unavailable", f"stored {written}")
+        session.commit()
+        return {"written": written}
+    except Exception as exc:
+        session.rollback()
+        record_provider(session, "birdeye", "unavailable", type(exc).__name__)
+        session.commit()
+        return {"error": type(exc).__name__}
+    finally:
+        session.close()
+
+
+def collect_x_only(**http_kwargs) -> dict:
+    settings = get_settings()
+    session = session_factory()()
+    try:
+        if not settings.x_bearer_token:
+            record_provider(session, "x", "unavailable", NEEDS_CREDENTIALS)
+            session.commit()
+            return {"detail": NEEDS_CREDENTIALS}
+        posts = fetch_x_posts(settings.x_search_query or "solana", settings.x_bearer_token, **http_kwargs)
+        written = store_posts(session, posts)
+        record_provider(session, "x", "live", f"stored {written} posts")
+        session.commit()
+        return {"written": written}
+    except Exception as exc:
+        session.rollback()
+        record_provider(session, "x", "unavailable", type(exc).__name__)
+        session.commit()
+        return {"error": type(exc).__name__}
+    finally:
+        session.close()
+
+
+def collect_keyed(**http_kwargs) -> dict:
+    return {
+        "helius": collect_helius_only(**http_kwargs),
+        "birdeye": collect_birdeye_only(**http_kwargs),
+        "x": collect_x_only(**http_kwargs),
+    }
+

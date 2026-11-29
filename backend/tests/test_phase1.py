@@ -9,7 +9,8 @@ from sqlalchemy import text
 from app.config import Settings, get_settings
 from app.execution import gateway
 from app.main import app
-from app.providers import ADAPTERS, ProviderUnavailable
+from app.providers.base import ProviderUnavailable
+from app.providers.registry import ADAPTERS
 from app.safety import LiveTradingDisabled, SecretMaterialRefused, assert_safe_environment
 from app.workers.tasks import write_heartbeat
 
@@ -72,14 +73,15 @@ def test_gateway_refuses_orders():
 
 
 @pytest.mark.asyncio
-async def test_adapters_are_unavailable():
-    assert ADAPTERS
-    for adapter in ADAPTERS.values():
-        status = await adapter.status()
-        assert status.status == "unavailable"
-        assert "not implemented/unavailable" in status.detail
+async def test_keyed_providers_need_credentials():
+    for provider_id in ("helius", "birdeye", "x"):
+        adapter = ADAPTERS[provider_id]
+        blocked = adapter.blocked()
+        assert blocked is not None
+        assert blocked["detail"] == "unavailable — needs credentials"
         with pytest.raises(ProviderUnavailable):
             await adapter.fetch({})
+    assert set(ADAPTERS) == SPEC_PROVIDERS
 
 
 def test_worker_heartbeat_writes_redis():
@@ -201,8 +203,12 @@ async def test_auth_and_api_skeleton(client):
     assert payload["execution"]["mode"] == "paper"
     assert {item["id"] for item in payload["modules"]} == SPEC_MODULES
     assert all(item["status"] == "unavailable" for item in payload["modules"])
-    assert {item["id"] for item in payload["providers"]} == SPEC_PROVIDERS
-    assert all(item["status"] == "unavailable" for item in payload["providers"])
+    by_provider = {item["id"]: item for item in payload["providers"]}
+    assert set(by_provider) == SPEC_PROVIDERS
+    assert "needs credentials" in by_provider["helius"]["detail"]
+    assert "needs credentials" in by_provider["birdeye"]["detail"]
+    assert "needs credentials" in by_provider["x"]["detail"]
+    assert by_provider["dexscreener"]["status"] == "unavailable"
     assert payload["bot"]["engines"] == "unavailable"
     assert payload["retention"]["status"] == "unavailable"
 
@@ -227,8 +233,8 @@ async def test_auth_and_api_skeleton(client):
     assert created.status_code == 501
 
     fetch = await client.post("/api/v1/providers/helius/fetch", headers=headers)
-    assert fetch.status_code == 501
-    assert "not implemented/unavailable" in fetch.json()["detail"]
+    assert fetch.status_code == 503
+    assert "needs credentials" in fetch.json()["detail"]
 
     order = await client.post(
         "/api/v1/execution/orders",

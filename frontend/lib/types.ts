@@ -31,6 +31,18 @@ export type NamedStatus = {
   detail: string;
 };
 
+export type TokenRow = {
+  mint: string;
+  symbol: string | null;
+  name: string | null;
+  price_usd: string | null;
+  liquidity_usd: number | string | null;
+  quality: string;
+  provider: string;
+  observed_at: string | null;
+  retrieved_at: string;
+};
+
 export type BotState = {
   state: string;
   engines: string;

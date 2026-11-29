@@ -33,14 +33,17 @@ from app.models import (
     SocialPost,
     SystemLog,
     Token,
+    TokenSnapshot,
     TradingSignal,
     TradingStrategy,
     UserSetting,
     Wallet,
     WalletPerformance,
+    WalletTransaction,
 )
 from app.modules import MODULES
-from app.providers import ADAPTERS, ProviderUnavailable, get_adapter
+from app.providers.keyed import NEEDS_CREDENTIALS
+from app.providers.registry import ADAPTERS, get_adapter
 from app.retention import status as retention_status
 from app.safety import LiveTradingDisabled
 
@@ -232,7 +235,7 @@ def bot_payload(state: str) -> dict:
         "state": state,
         "engines": "unavailable",
         "detail": (
-            "Control state is stored. Data collection, intelligence, and paper "
+            "Control flag only. Collectors run on the worker. Scoring and paper "
             "execution are not implemented/unavailable."
         ),
     }
@@ -259,18 +262,56 @@ async def set_bot(request: Request, state: str) -> dict:
 async def system_status(request: Request) -> dict:
     username = require_user(request, get_settings())
     modules = [await module.status() for module in MODULES.values()]
-    providers = [await adapter.status() for adapter in ADAPTERS.values()]
     async with request.app.state.session_factory() as session:
         state = await bot_state(session)
+        providers = await provider_reports(session)
+        collected = await count_rows(session, TokenSnapshot)
+    module_rows = [item.model_dump() for item in modules]
+    if collected:
+        for item in module_rows:
+            if item["id"] in {"data_collection", "token_discovery"}:
+                item["status"] = "live"
+                item["detail"] = f"{collected} snapshots stored"
     return {
         "username": username,
         "health": await snapshot(request),
-        "modules": [item.model_dump() for item in modules],
-        "providers": [item.model_dump() for item in providers],
+        "modules": module_rows,
+        "providers": providers,
         "execution": gateway.status(),
         "bot": bot_payload(state),
         "retention": retention_status(),
     }
+
+
+async def provider_reports(session: AsyncSession) -> list[dict]:
+    rows = (await session.scalars(select(ProviderStatus))).all()
+    stored = {row.provider_id: row for row in rows}
+    reports = []
+    for adapter in ADAPTERS.values():
+        blocked = adapter.blocked()
+        if blocked:
+            reports.append(blocked)
+            continue
+        row = stored.get(adapter.id)
+        if row is None:
+            reports.append(
+                {
+                    "id": adapter.id,
+                    "kind": adapter.kind,
+                    "status": "unavailable",
+                    "detail": "not checked yet",
+                }
+            )
+            continue
+        reports.append(
+            {
+                "id": adapter.id,
+                "kind": adapter.kind,
+                "status": row.status,
+                "detail": row.detail,
+            }
+        )
+    return reports
 
 
 @router.post("/system/start")
@@ -321,7 +362,47 @@ async def tokens(
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict:
     require_user(request, get_settings())
-    return await empty_page(request, Token, page, page_size)
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, Token)
+        snapshots = (
+            await session.scalars(select(TokenSnapshot).order_by(TokenSnapshot.retrieved_at.desc()).limit(400))
+        ).all()
+        token_rows = (await session.scalars(select(Token))).all()
+    tokens_by_id = {row.id: row for row in token_rows}
+    seen: set[int] = set()
+    items = []
+    for snap in snapshots:
+        if snap.token_id in seen:
+            continue
+        seen.add(snap.token_id)
+        token = tokens_by_id.get(snap.token_id)
+        if token is None:
+            continue
+        payload = snap.payload or {}
+        items.append(
+            {
+                "mint": token.mint,
+                "symbol": token.symbol,
+                "name": token.name,
+                "price_usd": payload.get("price_usd"),
+                "liquidity_usd": payload.get("liquidity_usd"),
+                "quality": snap.quality_status,
+                "provider": snap.source_provider,
+                "source_id": snap.source_identifier,
+                "observed_at": snap.observed_at.isoformat() if snap.observed_at else None,
+                "retrieved_at": snap.retrieved_at.isoformat(),
+            }
+        )
+    start = (page - 1) * page_size
+    page_items = items[start : start + page_size]
+    return {
+        "items": page_items,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if page_items else "unavailable",
+        "detail": "collected token rows" if page_items else UNAVAILABLE,
+    }
 
 
 @router.get("/tokens/{mint}")
@@ -331,9 +412,28 @@ async def token_detail(mint: str, request: Request) -> dict:
         raise HTTPException(status_code=422, detail="mint is invalid")
     async with request.app.state.session_factory() as session:
         row = await session.scalar(select(Token).where(Token.mint == mint))
+        snap = None
+        if row is not None:
+            snap = await session.scalar(
+                select(TokenSnapshot)
+                .where(TokenSnapshot.token_id == row.id)
+                .order_by(TokenSnapshot.retrieved_at.desc())
+            )
     if row is None:
         raise HTTPException(status_code=404, detail="token not found")
-    return {"mint": row.mint, "symbol": row.symbol, "name": row.name, "status": "unavailable", "detail": UNAVAILABLE}
+    payload = snap.payload if snap else {}
+    return {
+        "mint": row.mint,
+        "symbol": row.symbol,
+        "name": row.name,
+        "price_usd": payload.get("price_usd") if payload else None,
+        "liquidity_usd": payload.get("liquidity_usd") if payload else None,
+        "quality": snap.quality_status if snap else "unavailable",
+        "provider": snap.source_provider if snap else None,
+        "observed_at": snap.observed_at.isoformat() if snap and snap.observed_at else None,
+        "status": snap.quality_status if snap else "unavailable",
+        "detail": "stored observation" if snap else UNAVAILABLE,
+    }
 
 
 @router.get("/wallets")
@@ -343,7 +443,22 @@ async def wallets(
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict:
     require_user(request, get_settings())
-    return await empty_page(request, Wallet, page, page_size)
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, Wallet)
+        rows = (await session.scalars(select(Wallet).order_by(Wallet.created_at.desc()).limit(page_size))).all()
+        tx_count = await count_rows(session, WalletTransaction)
+    return {
+        "items": [
+            {"address": row.address, "chain": row.chain, "classification": row.classification}
+            for row in rows
+        ],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "transactions": tx_count,
+        "status": "ok" if rows else "unavailable",
+        "detail": "observed wallets" if rows else "no watchlist configured",
+    }
 
 
 @router.get("/wallets/{address}")
@@ -370,7 +485,27 @@ async def social_feed(
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict:
     require_user(request, get_settings())
-    return await empty_page(request, SocialPost, page, page_size)
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, SocialPost)
+        rows = (
+            await session.scalars(select(SocialPost).order_by(SocialPost.retrieved_at.desc()).limit(page_size))
+        ).all()
+    return {
+        "items": [
+            {
+                "external_id": row.external_id,
+                "text": row.text,
+                "published_at": row.published_at.isoformat() if row.published_at else None,
+                "retrieved_at": row.retrieved_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if rows else "unavailable",
+        "detail": "stored posts" if rows else NEEDS_CREDENTIALS,
+    }
 
 
 @router.get("/social/calls")
@@ -482,43 +617,30 @@ async def logs(
 @router.get("/providers/status")
 async def providers_status(request: Request) -> dict:
     require_user(request, get_settings())
-    statuses = [await adapter.status() for adapter in ADAPTERS.values()]
     async with request.app.state.session_factory() as session:
-        for item in statuses:
-            existing = await session.scalar(
-                select(ProviderStatus).where(ProviderStatus.provider_id == item.id)
-            )
-            if existing is None:
-                session.add(
-                    ProviderStatus(
-                        provider_id=item.id,
-                        status=item.status,
-                        detail=item.detail,
-                    )
-                )
-            else:
-                existing.status = item.status
-                existing.detail = item.detail
-        await session.commit()
+        items = await provider_reports(session)
+    live = any(item["status"] == "live" for item in items)
     return {
-        "items": [item.model_dump() for item in statuses],
-        "status": "unavailable",
-        "detail": UNAVAILABLE,
+        "items": items,
+        "status": "ok" if live else "unavailable",
+        "detail": "latest collector status" if live else "no live provider check yet",
     }
 
 
 @router.post("/providers/{adapter_id}/fetch")
-async def fetch_provider(adapter_id: str, request: Request) -> None:
+async def fetch_provider(adapter_id: str, request: Request) -> dict:
     require_user(request, get_settings())
     enforce_origin(request)
     require_csrf(request)
     adapter = get_adapter(adapter_id)
     if adapter is None:
         raise HTTPException(status_code=404, detail="provider not registered")
-    try:
-        await adapter.fetch({})
-    except ProviderUnavailable as exc:
-        raise HTTPException(status_code=501, detail=f"{exc.provider_id} is {UNAVAILABLE}") from exc
+    blocked = adapter.blocked()
+    if blocked:
+        raise HTTPException(status_code=503, detail=blocked["detail"])
+    import asyncio
+
+    return await asyncio.to_thread(adapter.collect)
 
 
 @router.post("/execution/orders")

@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     worker_stale_seconds: int = 30
     api_rate_limit_per_minute: int = 120
+    solana_rpc_url: str = "https://api.mainnet-beta.solana.com"
+    helius_api_key: str = ""
+    birdeye_api_key: str = ""
+    x_bearer_token: str = ""
+    jupiter_api_key: str = ""
+    watched_wallets: str = ""
+    x_search_query: str = "solana"
 
     @field_validator("execution_mode")
     @classmethod

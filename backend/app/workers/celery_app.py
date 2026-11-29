@@ -1,5 +1,7 @@
 from celery import Celery
+from celery.signals import worker_ready
 
+from app.collectors.jobs import collect_dexscreener, collect_jupiter, collect_keyed, collect_solana
 from app.config import get_settings
 from app.logging_setup import configure_logging
 from app.safety import assert_safe_environment
@@ -18,10 +20,11 @@ celery_app.conf.update(
     task_ignore_result=True,
     worker_hijack_root_logger=False,
     beat_schedule={
-        "heartbeat": {
-            "task": "atlas.heartbeat",
-            "schedule": 10.0,
-        }
+        "heartbeat": {"task": "atlas.heartbeat", "schedule": 10.0},
+        "collect-dexscreener": {"task": "atlas.collect.dexscreener", "schedule": 90.0},
+        "collect-jupiter": {"task": "atlas.collect.jupiter", "schedule": 90.0},
+        "collect-solana": {"task": "atlas.collect.solana", "schedule": 120.0},
+        "collect-keyed": {"task": "atlas.collect.keyed", "schedule": 180.0},
     },
 )
 
@@ -29,3 +32,31 @@ celery_app.conf.update(
 @celery_app.task(name="atlas.heartbeat")
 def heartbeat() -> str:
     return write_heartbeat()
+
+
+@celery_app.task(name="atlas.collect.dexscreener")
+def collect_dex_task() -> dict:
+    return collect_dexscreener()
+
+
+@celery_app.task(name="atlas.collect.jupiter")
+def collect_jup_task() -> dict:
+    return collect_jupiter()
+
+
+@celery_app.task(name="atlas.collect.solana")
+def collect_sol_task() -> dict:
+    return collect_solana()
+
+
+@celery_app.task(name="atlas.collect.keyed")
+def collect_keyed_task() -> dict:
+    return collect_keyed()
+
+
+@worker_ready.connect
+def start_collectors(**_kwargs: object) -> None:
+    collect_dex_task.delay()
+    collect_jup_task.delay()
+    collect_sol_task.delay()
+    collect_keyed_task.delay()

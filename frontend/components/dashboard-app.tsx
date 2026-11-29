@@ -37,7 +37,7 @@ import {
 } from "@/components/ui/table";
 import { ApiError, api, apiBase, clearCsrf, wsUrl } from "@/lib/api";
 import { EmptyChart } from "@/components/empty-chart";
-import type { Health, NamedStatus, Overview } from "@/lib/types";
+import type { Health, NamedStatus, Overview, TokenRow } from "@/lib/types";
 
 type SessionState = "loading" | "anonymous" | "authenticated" | "offline";
 
@@ -137,6 +137,7 @@ export function DashboardApp() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [tokens, setTokens] = useState<TokenRow[]>([]);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [socketState, setSocketState] = useState("disconnected");
   const [socketHealth, setSocketHealth] = useState<Health | null>(null);
@@ -176,10 +177,12 @@ export function DashboardApp() {
     async function load() {
       try {
         const body = await api<Overview>("/api/v1/system/status");
+        const tokenPage = await api<{ items: TokenRow[] }>("/api/v1/tokens");
         if (cancelled) {
           return;
         }
         setOverview(body);
+        setTokens(tokenPage.items);
         setOverviewError(null);
         setUsername(body.username);
       } catch (error: unknown) {
@@ -490,6 +493,34 @@ export function DashboardApp() {
                 <span className="text-sm">paper ledger</span>
               </CardContent>
             </Card>
+          </section>
+
+          <section className="flex flex-col gap-3" aria-label="Collected tokens">
+            <h2 className="font-heading text-lg font-medium">Collected tokens</h2>
+            {tokens.length === 0 ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>No tokens collected yet</EmptyTitle>
+                  <EmptyDescription>
+                    The worker has not stored a DexScreener or Jupiter observation.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <StatusTable
+                caption="Collected tokens"
+                rows={tokens.map((token) => ({
+                  id: token.symbol ? `${token.symbol} ${token.mint}` : token.mint,
+                  status: token.quality,
+                  detail: [
+                    token.provider,
+                    token.price_usd ? `$${token.price_usd}` : "no price",
+                    token.liquidity_usd ? `liq ${token.liquidity_usd}` : "no liquidity",
+                    token.observed_at ?? token.retrieved_at,
+                  ].join(" · "),
+                }))}
+              />
+            )}
           </section>
 
           <section className="flex flex-col gap-3" aria-label="Provider adapters">

@@ -50,7 +50,17 @@ async def client():
             assert ready.status_code in {200, 503}
             write_heartbeat()
             async with app.state.session_factory() as session:
-                await session.execute(text("TRUNCATE audit_events RESTART IDENTITY"))
+                await session.execute(
+                    text(
+                        "TRUNCATE TABLE signal_evidence, trading_signals, paper_trades, "
+                        "paper_orders, paper_positions, strategy_versions, trading_strategies, "
+                        "social_calls, social_posts, social_performance, tracked_social_accounts, "
+                        "liquidity_snapshots, token_snapshots, market_events, tokens, "
+                        "wallet_transactions, wallet_performance, wallet_clusters, wallets, "
+                        "provider_status, portfolio_snapshots, risk_events, user_settings, "
+                        "system_logs, audit_events RESTART IDENTITY CASCADE"
+                    )
+                )
                 await session.commit()
             await app.state.redis.flushdb()
             write_heartbeat()
