@@ -9,6 +9,15 @@ from app.logging_setup import get_logger
 
 log = get_logger("atlas.ws")
 
+UNAVAILABLE_CHANNELS = (
+    "tokens",
+    "wallets",
+    "social",
+    "signals",
+    "paper_trades",
+    "portfolio",
+)
+
 
 async def health_socket(websocket: WebSocket) -> None:
     settings = get_settings()
@@ -23,13 +32,21 @@ async def health_socket(websocket: WebSocket) -> None:
     await websocket.accept()
     log.info("ws_connected", actor=username)
     try:
+        for channel in UNAVAILABLE_CHANNELS:
+            await websocket.send_json(
+                {
+                    "channel": channel,
+                    "status": "unavailable",
+                    "detail": "not implemented/unavailable",
+                }
+            )
         while True:
             payload = await build_health(
                 websocket.app.state.session_factory,
                 websocket.app.state.redis,
                 settings,
             )
-            payload["channel"] = "health"
+            payload["channel"] = "system.health"
             await websocket.send_json(payload)
             await asyncio.sleep(2)
     except Exception:

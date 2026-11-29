@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:43123,http://127.0.0.1:43123"
     log_level: str = "INFO"
     worker_stale_seconds: int = 30
+    api_rate_limit_per_minute: int = 120
 
     @field_validator("execution_mode")
     @classmethod

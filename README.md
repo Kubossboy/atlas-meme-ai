@@ -2,27 +2,30 @@
 
 Private Solana memecoin intelligence console. Phase 1 is the foundation: a paper-only backend, a single-user dashboard, and empty slots for later phases. It does not discover tokens, score them, or place trades.
 
-The attached master spec was not present in this workspace, so later-phase module names are extension slots (`discovery`, `market_data`, `social_signals`, `scoring`, `paper_ledger`, `alerts`, plus `chain_reader` / `market_data` / `social` adapters). Each one reports `not implemented/unavailable` and does not return sample market data. Replace those slots from the spec when Phase 2 starts.
+The master spec is `docs/MASTER_SPEC.md`. Phase 1 follows sections 2, 3, 13, 14, 15, 18, and the Phase 1 checklist in section 19. The eleven modules and the provider adapters exist as interfaces and report `not implemented/unavailable`. They do not return sample market data.
 
 ## Safety
 
 - `EXECUTION_MODE` must be `paper`. Any other value prevents the API and the worker from starting. Compose sets it to `paper`.
-- There is no transaction builder, signer, or order-submission client. `POST /api/execution/orders` returns 403.
+- There is no transaction builder, signer, or order-submission client. `POST /api/v1/execution/orders` returns 403.
 - Requests and environment variables that carry a private key, seed phrase, or mnemonic are refused. The process does not log those values.
 - The paper ledger itself is not implemented yet.
 
+Deployment, HTTPS, backups, and recovery are in `docs/DEPLOYMENT.md`.
+
 ## Phase 1 includes
 
-- Next.js dashboard on port 43123
-- FastAPI API on port 8741 (`/health`, session auth, overview, WebSocket `/ws/health`)
-- PostgreSQL, Alembic migration `0001_initial` (`audit_events`)
-- Redis and a Celery worker that writes a heartbeat
+- Next.js dashboard on port 43123, with an empty Lightweight Chart and no invented series
+- FastAPI on port 8741: `/health`, `/api/v1` skeleton, WebSocket `/api/v1/ws`
+- Session cookie, scrypt password check, CSRF header, and per-path rate limits
+- PostgreSQL schema from spec section 13 (Alembic `0002_domain`) plus `audit_events`
+- Redis and a Celery worker heartbeat
 - Structured JSON logs
-- GitHub Actions: backend tests, frontend lint/build, Compose config check
+- GitHub Actions for backend tests, frontend lint/build, and Compose config
 
 ## Phase 1 does not include
 
-Token discovery, market ingestion, social signals, scoring, alerts, a paper portfolio, backtests, chain reads, or any live trading path.
+Provider calls, token discovery, wallet analytics, social ingestion, signal scoring, paper fills, portfolio accounting, backtests, or the full dashboard pages from spec section 12. Those start in later phases. Section 17 tests for scoring, slippage, and PnL are not written yet because those engines are not implemented.
 
 ## Local run (Docker Compose)
 

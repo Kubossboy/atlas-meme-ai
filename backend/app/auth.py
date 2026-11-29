@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -9,6 +10,24 @@ from fastapi import HTTPException, Request, Response
 from app.config import Settings
 
 COOKIE_NAME = "atlas_session"
+CSRF_COOKIE = "atlas_csrf"
+CSRF_HEADER = "x-csrf-token"
+
+
+def password_digest(password: str, secret: str) -> str:
+    salt = hashlib.sha256(b"atlas-password-v1:" + secret.encode()).digest()
+    derived = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+    return derived.hex()
+
+
+def password_matches(password: str, settings: Settings) -> bool:
+    actual = password_digest(password, settings.session_secret)
+    expected = password_digest(settings.dashboard_password, settings.session_secret)
+    return safe_equal(actual, expected)
+
+
+def new_csrf_token() -> str:
+    return secrets.token_urlsafe(32)
 
 
 def safe_equal(left: str, right: str) -> bool:
@@ -76,6 +95,25 @@ def set_session_cookie(response: Response, token: str, settings: Settings) -> No
         max_age=settings.session_ttl_seconds,
         path="/",
     )
+
+
+def set_csrf_cookie(response: Response, token: str, settings: Settings) -> None:
+    response.set_cookie(
+        key=CSRF_COOKIE,
+        value=token,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+        max_age=settings.session_ttl_seconds,
+        path="/",
+    )
+
+
+def require_csrf(request: Request) -> None:
+    cookie = request.cookies.get(CSRF_COOKIE)
+    header = request.headers.get(CSRF_HEADER)
+    if not cookie or not header or not safe_equal(cookie, header):
+        raise HTTPException(status_code=403, detail="csrf check failed")
 
 
 def clear_session_cookie(response: Response, settings: Settings) -> None:

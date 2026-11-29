@@ -104,18 +104,77 @@ async def test_health_reports_database_and_redis(client):
     assert body["checks"]["worker"]["status"] == "ok"
 
 
-async def test_auth_and_overview(client):
-    denied = await client.get("/api/overview")
+SPEC_TABLES = {
+    "wallets",
+    "wallet_transactions",
+    "wallet_performance",
+    "wallet_clusters",
+    "tracked_social_accounts",
+    "social_posts",
+    "social_calls",
+    "social_performance",
+    "tokens",
+    "token_snapshots",
+    "liquidity_snapshots",
+    "market_events",
+    "trading_signals",
+    "signal_evidence",
+    "trading_strategies",
+    "strategy_versions",
+    "paper_orders",
+    "paper_positions",
+    "paper_trades",
+    "portfolio_snapshots",
+    "risk_events",
+    "provider_status",
+    "system_logs",
+    "user_settings",
+}
+
+SPEC_MODULES = {
+    "data_collection",
+    "smart_wallet_intelligence",
+    "social_intelligence",
+    "token_discovery",
+    "onchain_analytics",
+    "ai_decision",
+    "risk_management",
+    "paper_execution",
+    "portfolio_analytics",
+    "web_dashboard",
+    "monitoring",
+}
+
+SPEC_PROVIDERS = {"solana_rpc", "helius", "birdeye", "dexscreener", "jupiter", "x"}
+
+
+async def csrf_headers(client) -> dict[str, str]:
+    response = await client.get("/api/v1/auth/csrf")
+    assert response.status_code == 200
+    return {"X-CSRF-Token": response.json()["csrf_token"]}
+
+
+async def test_auth_and_api_skeleton(client):
+    denied = await client.get("/api/v1/system/status")
     assert denied.status_code == 401
 
+    missing_csrf = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "atlas", "password": "atlas-local-dev"},
+    )
+    assert missing_csrf.status_code == 403
+
+    headers = await csrf_headers(client)
     bad = await client.post(
-        "/api/auth/login",
+        "/api/v1/auth/login",
+        headers=headers,
         json={"username": "atlas", "password": "wrong-password"},
     )
     assert bad.status_code == 401
 
     secret = await client.post(
-        "/api/auth/login",
+        "/api/v1/auth/login",
+        headers=headers,
         json={
             "username": "atlas",
             "password": "atlas-local-dev",
@@ -125,32 +184,69 @@ async def test_auth_and_overview(client):
     assert secret.status_code == 400
 
     ok = await client.post(
-        "/api/auth/login",
+        "/api/v1/auth/login",
+        headers=headers,
         json={"username": "atlas", "password": "atlas-local-dev"},
     )
     assert ok.status_code == 200
     assert ok.json()["authenticated"] is True
     assert "atlas_session" in ok.cookies
 
-    overview = await client.get("/api/overview")
-    assert overview.status_code == 200
-    payload = overview.json()
+    status = await client.get("/api/v1/system/status")
+    assert status.status_code == 200
+    payload = status.json()
     assert payload["username"] == "atlas"
     assert payload["health"]["checks"]["database"]["status"] == "ok"
     assert payload["execution"]["signing"] == "disabled"
-    assert payload["modules"]
+    assert payload["execution"]["mode"] == "paper"
+    assert {item["id"] for item in payload["modules"]} == SPEC_MODULES
     assert all(item["status"] == "unavailable" for item in payload["modules"])
+    assert {item["id"] for item in payload["providers"]} == SPEC_PROVIDERS
     assert all(item["status"] == "unavailable" for item in payload["providers"])
+    assert payload["bot"]["engines"] == "unavailable"
+    assert payload["retention"]["status"] == "unavailable"
 
-    fetch = await client.post("/api/providers/market_data/fetch")
+    tokens = await client.get("/api/v1/tokens")
+    assert tokens.status_code == 200
+    assert tokens.json()["items"] == []
+    assert tokens.json()["total"] == 0
+    assert tokens.json()["status"] == "unavailable"
+
+    portfolio = await client.get("/api/v1/portfolio")
+    assert portfolio.json()["cash"] is None
+    assert portfolio.json()["equity"] is None
+
+    missing = await client.get("/api/v1/tokens/So11111111111111111111111111111111111111112")
+    assert missing.status_code == 404
+
+    created = await client.post(
+        "/api/v1/strategies",
+        headers=headers,
+        json={"name": "multi-signal"},
+    )
+    assert created.status_code == 501
+
+    fetch = await client.post("/api/v1/providers/helius/fetch", headers=headers)
     assert fetch.status_code == 501
     assert "not implemented/unavailable" in fetch.json()["detail"]
 
     order = await client.post(
-        "/api/execution/orders",
+        "/api/v1/execution/orders",
+        headers=headers,
         json={"symbol": "TEST", "side": "buy"},
     )
     assert order.status_code == 403
+
+    started = await client.post("/api/v1/system/start", headers=headers)
+    assert started.status_code == 200
+    assert started.json()["state"] == "running"
+    assert started.json()["engines"] == "unavailable"
+    stopped = await client.post("/api/v1/system/stop", headers=headers)
+    assert stopped.json()["state"] == "stopped"
+
+    logs = await client.get("/api/v1/logs")
+    assert logs.status_code == 200
+    assert logs.json()["total"] >= 1
 
     async with app.state.session_factory() as session:
         rows = (
@@ -161,9 +257,9 @@ async def test_auth_and_overview(client):
     assert any(row.event_type == "login" and row.success for row in rows)
     assert all("password" not in row.detail for row in rows)
 
-    logged_out = await client.post("/api/auth/logout")
+    logged_out = await client.post("/api/v1/auth/logout", headers=headers)
     assert logged_out.status_code == 200
-    again = await client.get("/api/overview")
+    again = await client.get("/api/v1/system/status")
     assert again.status_code == 401
 
 
@@ -171,7 +267,9 @@ def test_alembic_revision_is_applied():
     from sqlalchemy import create_engine, inspect
 
     engine = create_engine(get_settings().database_url)
+    inspector = inspect(engine)
     with engine.connect() as connection:
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-    assert version == "0001_initial"
-    assert inspect(engine).has_table("audit_events")
+    assert version == "0002_domain"
+    assert SPEC_TABLES <= set(inspector.get_table_names())
+    assert inspector.has_table("audit_events")

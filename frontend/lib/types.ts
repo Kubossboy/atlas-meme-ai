@@ -25,8 +25,15 @@ export type Health = {
 
 export type NamedStatus = {
   id: string;
+  name?: string;
   kind?: string;
   status: string;
+  detail: string;
+};
+
+export type BotState = {
+  state: string;
+  engines: string;
   detail: string;
 };
 
@@ -44,4 +51,5 @@ export type Overview = {
   providers: NamedStatus[];
   modules: NamedStatus[];
   execution: ExecutionState;
+  bot: BotState;
 };

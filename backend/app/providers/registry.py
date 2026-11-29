@@ -1,13 +1,15 @@
 from app.providers.base import NotImplementedAdapter, ProviderAdapter
 
-# Concrete vendor adapters are registered in later phases by replacing these
-# slots. Phase 1 does not call external APIs and does not return sample data.
+# Provider adapters from the master spec. None of them call a network in Phase 1.
 ADAPTERS: dict[str, ProviderAdapter] = {
     adapter.id: adapter
     for adapter in (
-        NotImplementedAdapter("chain_reader", "chain"),
-        NotImplementedAdapter("market_data", "market"),
-        NotImplementedAdapter("social", "social"),
+        NotImplementedAdapter("solana_rpc", "chain"),
+        NotImplementedAdapter("helius", "chain"),
+        NotImplementedAdapter("birdeye", "market"),
+        NotImplementedAdapter("dexscreener", "market"),
+        NotImplementedAdapter("jupiter", "quote"),
+        NotImplementedAdapter("x", "social"),
     )
 }
 

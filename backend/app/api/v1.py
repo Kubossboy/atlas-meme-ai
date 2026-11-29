@@ -1,0 +1,539 @@
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from sqlalchemy.orm.attributes import flag_modified
+
+from app.auth import (
+    clear_session_cookie,
+    current_user,
+    issue_token,
+    new_csrf_token,
+    password_matches,
+    require_csrf,
+    require_user,
+    safe_equal,
+    set_csrf_cookie,
+    set_session_cookie,
+)
+from app.config import get_settings
+from app.execution import gateway
+from app.health import build_health
+from app.logging_setup import get_logger
+from app.models import (
+    AuditEvent,
+    PaperPosition,
+    PaperTrade,
+    PortfolioSnapshot,
+    ProviderStatus,
+    SocialCall,
+    SocialPerformance,
+    SocialPost,
+    SystemLog,
+    Token,
+    TradingSignal,
+    TradingStrategy,
+    UserSetting,
+    Wallet,
+    WalletPerformance,
+)
+from app.modules import MODULES
+from app.providers import ADAPTERS, ProviderUnavailable, get_adapter
+from app.retention import status as retention_status
+from app.safety import LiveTradingDisabled
+
+router = APIRouter(prefix="/api/v1")
+log = get_logger("atlas.api")
+UNAVAILABLE = "not implemented/unavailable"
+LOGIN_FAIL_PREFIX = "atlas:login_fail:"
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class OrderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    symbol: str | None = None
+    side: str | None = None
+
+
+class StrategyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=128)
+
+
+def client_ip(request: Request) -> str:
+    if request.client is None:
+        return "unknown"
+    return request.client.host
+
+
+def enforce_origin(request: Request) -> None:
+    settings = get_settings()
+    origin = request.headers.get("origin")
+    if origin and origin not in settings.cors_origin_list:
+        raise HTTPException(status_code=403, detail="origin not allowed")
+
+
+async def write_audit(
+    session: AsyncSession,
+    event_type: str,
+    actor: str,
+    success: bool,
+    detail: dict,
+) -> None:
+    session.add(
+        AuditEvent(
+            event_type=event_type,
+            actor=actor[:128],
+            success=success,
+            detail=detail,
+        )
+    )
+    session.add(
+        SystemLog(
+            level="info" if success else "warning",
+            event_type=event_type,
+            message=event_type,
+            detail=detail,
+        )
+    )
+    await session.commit()
+
+
+async def snapshot(request: Request) -> dict:
+    return await build_health(
+        request.app.state.session_factory,
+        request.app.state.redis,
+        get_settings(),
+    )
+
+
+async def count_rows(session: AsyncSession, model: type) -> int:
+    total = await session.scalar(select(func.count()).select_from(model))
+    return int(total or 0)
+
+
+def page_body(total: int, page: int, page_size: int) -> dict:
+    return {
+        "items": [],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "unavailable",
+        "detail": UNAVAILABLE,
+    }
+
+
+async def empty_page(request: Request, model: type, page: int, page_size: int) -> dict:
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, model)
+    return page_body(total, page, page_size)
+
+
+def paging(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> tuple[int, int]:
+    return page, page_size
+
+
+@router.get("/auth/csrf")
+async def csrf(request: Request) -> JSONResponse:
+    token = new_csrf_token()
+    response = JSONResponse({"csrf_token": token})
+    set_csrf_cookie(response, token, get_settings())
+    return response
+
+
+@router.get("/auth/session")
+async def session(request: Request) -> dict:
+    username = current_user(request, get_settings())
+    if username is None:
+        raise HTTPException(status_code=401, detail="authentication required")
+    return {"authenticated": True, "username": username}
+
+
+@router.post("/auth/login")
+async def login(request: Request, body: LoginRequest) -> JSONResponse:
+    settings = get_settings()
+    enforce_origin(request)
+    require_csrf(request)
+    ip = client_ip(request)
+    redis = request.app.state.redis
+    fail_key = f"{LOGIN_FAIL_PREFIX}{ip}"
+    try:
+        existing = await redis.get(fail_key)
+    except Exception as exc:
+        log.warning("login_rate_limit_unavailable", error=type(exc).__name__)
+        raise HTTPException(status_code=503, detail="sign-in is unavailable") from exc
+    if existing is not None and int(existing) >= 8:
+        raise HTTPException(status_code=429, detail="too many sign-in attempts")
+
+    accepted = safe_equal(body.username, settings.dashboard_username) and password_matches(
+        body.password, settings
+    )
+    factory = request.app.state.session_factory
+    if not accepted:
+        try:
+            count = await redis.incr(fail_key)
+            if count == 1:
+                await redis.expire(fail_key, 300)
+        except Exception:
+            log.warning("login_failure_counter_failed")
+        async with factory() as session:
+            await write_audit(session, "login", body.username, False, {"reason": "rejected"})
+        log.info("login_rejected", actor=body.username)
+        raise HTTPException(status_code=401, detail="invalid username or password")
+
+    try:
+        await redis.delete(fail_key)
+    except Exception:
+        log.warning("login_counter_clear_failed")
+    async with factory() as session:
+        await write_audit(session, "login", body.username, True, {})
+    token = issue_token(body.username, settings)
+    response = JSONResponse({"authenticated": True, "username": body.username})
+    set_session_cookie(response, token, settings)
+    log.info("login_accepted", actor=body.username)
+    return response
+
+
+@router.post("/auth/logout")
+async def logout(request: Request) -> JSONResponse:
+    settings = get_settings()
+    enforce_origin(request)
+    require_csrf(request)
+    username = current_user(request, settings) or "anonymous"
+    async with request.app.state.session_factory() as session:
+        await write_audit(session, "logout", username, True, {})
+    response = JSONResponse({"authenticated": False})
+    clear_session_cookie(response, settings)
+    return response
+
+
+async def bot_state(session: AsyncSession) -> str:
+    row = await session.scalar(select(UserSetting).where(UserSetting.key == "bot_control"))
+    if row is None or not isinstance(row.value, dict):
+        return "stopped"
+    state = row.value.get("state", "stopped")
+    if state not in {"stopped", "running", "paused"}:
+        return "stopped"
+    return str(state)
+
+
+def bot_payload(state: str) -> dict:
+    return {
+        "state": state,
+        "engines": "unavailable",
+        "detail": (
+            "Control state is stored. Data collection, intelligence, and paper "
+            "execution are not implemented/unavailable."
+        ),
+    }
+
+
+async def set_bot(request: Request, state: str) -> dict:
+    settings = get_settings()
+    enforce_origin(request)
+    require_csrf(request)
+    actor = require_user(request, settings)
+    async with request.app.state.session_factory() as session:
+        row = await session.scalar(select(UserSetting).where(UserSetting.key == "bot_control"))
+        if row is None:
+            session.add(UserSetting(key="bot_control", value={"state": state}))
+        else:
+            row.value = {"state": state}
+            flag_modified(row, "value")
+        await write_audit(session, "bot_control", actor, True, {"state": state})
+    log.info("bot_control", actor=actor, state=state)
+    return bot_payload(state)
+
+
+@router.get("/system/status")
+async def system_status(request: Request) -> dict:
+    username = require_user(request, get_settings())
+    modules = [await module.status() for module in MODULES.values()]
+    providers = [await adapter.status() for adapter in ADAPTERS.values()]
+    async with request.app.state.session_factory() as session:
+        state = await bot_state(session)
+    return {
+        "username": username,
+        "health": await snapshot(request),
+        "modules": [item.model_dump() for item in modules],
+        "providers": [item.model_dump() for item in providers],
+        "execution": gateway.status(),
+        "bot": bot_payload(state),
+        "retention": retention_status(),
+    }
+
+
+@router.post("/system/start")
+async def system_start(request: Request) -> dict:
+    return await set_bot(request, "running")
+
+
+@router.post("/system/pause")
+async def system_pause(request: Request) -> dict:
+    return await set_bot(request, "paused")
+
+
+@router.post("/system/stop")
+async def system_stop(request: Request) -> dict:
+    return await set_bot(request, "stopped")
+
+
+@router.get("/portfolio")
+async def portfolio(request: Request) -> dict:
+    require_user(request, get_settings())
+    async with request.app.state.session_factory() as session:
+        positions = await count_rows(session, PaperPosition)
+        snapshots = await count_rows(session, PortfolioSnapshot)
+    return {
+        "status": "unavailable",
+        "detail": UNAVAILABLE,
+        "cash": None,
+        "equity": None,
+        "open_positions": positions,
+        "snapshots": snapshots,
+    }
+
+
+@router.get("/portfolio/history")
+async def portfolio_history(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    return await empty_page(request, PortfolioSnapshot, page, page_size)
+
+
+@router.get("/tokens")
+async def tokens(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    return await empty_page(request, Token, page, page_size)
+
+
+@router.get("/tokens/{mint}")
+async def token_detail(mint: str, request: Request) -> dict:
+    require_user(request, get_settings())
+    if not mint.isalnum() or not 32 <= len(mint) <= 44:
+        raise HTTPException(status_code=422, detail="mint is invalid")
+    async with request.app.state.session_factory() as session:
+        row = await session.scalar(select(Token).where(Token.mint == mint))
+    if row is None:
+        raise HTTPException(status_code=404, detail="token not found")
+    return {"mint": row.mint, "symbol": row.symbol, "name": row.name, "status": "unavailable", "detail": UNAVAILABLE}
+
+
+@router.get("/wallets")
+async def wallets(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    return await empty_page(request, Wallet, page, page_size)
+
+
+@router.get("/wallets/{address}")
+async def wallet_detail(address: str, request: Request) -> dict:
+    require_user(request, get_settings())
+    if not address.isalnum() or not 32 <= len(address) <= 44:
+        raise HTTPException(status_code=422, detail="address is invalid")
+    async with request.app.state.session_factory() as session:
+        row = await session.scalar(select(Wallet).where(Wallet.address == address))
+    if row is None:
+        raise HTTPException(status_code=404, detail="wallet not found")
+    return {
+        "address": row.address,
+        "classification": row.classification,
+        "status": "unavailable",
+        "detail": UNAVAILABLE,
+    }
+
+
+@router.get("/social/feed")
+async def social_feed(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    return await empty_page(request, SocialPost, page, page_size)
+
+
+@router.get("/social/calls")
+async def social_calls(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    return await empty_page(request, SocialCall, page, page_size)
+
+
+@router.get("/signals")
+async def signals(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    return await empty_page(request, TradingSignal, page, page_size)
+
+
+@router.get("/trades")
+async def trades(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    return await empty_page(request, PaperTrade, page, page_size)
+
+
+@router.get("/positions")
+async def positions(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    return await empty_page(request, PaperPosition, page, page_size)
+
+
+@router.get("/analytics/performance")
+async def performance(request: Request) -> dict:
+    require_user(request, get_settings())
+    async with request.app.state.session_factory() as session:
+        wallets = await count_rows(session, WalletPerformance)
+        social = await count_rows(session, SocialPerformance)
+    return {
+        "status": "unavailable",
+        "detail": UNAVAILABLE,
+        "wallet_performance_rows": wallets,
+        "social_performance_rows": social,
+    }
+
+
+@router.get("/strategies")
+async def strategies(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    return await empty_page(request, TradingStrategy, page, page_size)
+
+
+@router.post("/strategies")
+async def create_strategy(body: StrategyCreate, request: Request) -> None:
+    require_user(request, get_settings())
+    enforce_origin(request)
+    require_csrf(request)
+    log.info("strategy_create_refused", name=body.name)
+    raise HTTPException(status_code=501, detail=f"strategies are {UNAVAILABLE}")
+
+
+@router.get("/logs")
+async def logs(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, SystemLog)
+        rows = (
+            await session.scalars(
+                select(SystemLog).order_by(SystemLog.created_at.desc()).limit(page_size)
+            )
+        ).all()
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "level": row.level,
+                "event_type": row.event_type,
+                "message": row.message,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok",
+        "detail": "system log rows currently stored",
+    }
+
+
+@router.get("/providers/status")
+async def providers_status(request: Request) -> dict:
+    require_user(request, get_settings())
+    statuses = [await adapter.status() for adapter in ADAPTERS.values()]
+    async with request.app.state.session_factory() as session:
+        for item in statuses:
+            existing = await session.scalar(
+                select(ProviderStatus).where(ProviderStatus.provider_id == item.id)
+            )
+            if existing is None:
+                session.add(
+                    ProviderStatus(
+                        provider_id=item.id,
+                        status=item.status,
+                        detail=item.detail,
+                    )
+                )
+            else:
+                existing.status = item.status
+                existing.detail = item.detail
+        await session.commit()
+    return {
+        "items": [item.model_dump() for item in statuses],
+        "status": "unavailable",
+        "detail": UNAVAILABLE,
+    }
+
+
+@router.post("/providers/{adapter_id}/fetch")
+async def fetch_provider(adapter_id: str, request: Request) -> None:
+    require_user(request, get_settings())
+    enforce_origin(request)
+    require_csrf(request)
+    adapter = get_adapter(adapter_id)
+    if adapter is None:
+        raise HTTPException(status_code=404, detail="provider not registered")
+    try:
+        await adapter.fetch({})
+    except ProviderUnavailable as exc:
+        raise HTTPException(status_code=501, detail=f"{exc.provider_id} is {UNAVAILABLE}") from exc
+
+
+@router.post("/execution/orders")
+async def submit_order(body: OrderRequest, request: Request) -> None:
+    require_user(request, get_settings())
+    enforce_origin(request)
+    require_csrf(request)
+    try:
+        gateway.submit_order(symbol=body.symbol, side=body.side)
+    except LiveTradingDisabled as exc:
+        log.info("live_order_refused")
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.get("/retention")
+async def retention(request: Request) -> dict:
+    require_user(request, get_settings())
+    return retention_status()

@@ -35,7 +35,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { ApiError, api, apiBase, wsUrl } from "@/lib/api";
+import { ApiError, api, apiBase, clearCsrf, wsUrl } from "@/lib/api";
+import { EmptyChart } from "@/components/empty-chart";
 import type { Health, NamedStatus, Overview } from "@/lib/types";
 
 type SessionState = "loading" | "anonymous" | "authenticated" | "offline";
@@ -115,7 +116,7 @@ function StatusTable({
       <TableBody>
         {rows.map((row) => (
           <TableRow key={row.id}>
-            <TableCell>{row.kind ? `${row.id} (${row.kind})` : row.id}</TableCell>
+            <TableCell>{row.name ?? (row.kind ? `${row.id} (${row.kind})` : row.id)}</TableCell>
             <TableCell>
               <StatusBadge status={row.status} />
             </TableCell>
@@ -142,7 +143,7 @@ export function DashboardApp() {
 
   useEffect(() => {
     let cancelled = false;
-    api<{ authenticated: boolean; username: string }>("/api/auth/session")
+    api<{ authenticated: boolean; username: string }>("/api/v1/auth/session")
       .then((body) => {
         if (cancelled) {
           return;
@@ -174,7 +175,7 @@ export function DashboardApp() {
 
     async function load() {
       try {
-        const body = await api<Overview>("/api/overview");
+        const body = await api<Overview>("/api/v1/system/status");
         if (cancelled) {
           return;
         }
@@ -223,7 +224,10 @@ export function DashboardApp() {
       };
       socket.onmessage = (event) => {
         try {
-          setSocketHealth(JSON.parse(event.data) as Health);
+          const message = JSON.parse(event.data) as Health;
+          if (message.checks) {
+            setSocketHealth(message);
+          }
         } catch {
           setSocketState("disconnected");
         }
@@ -260,7 +264,7 @@ export function DashboardApp() {
     setPending(true);
     const data = new FormData(form);
     try {
-      const body = await api<{ username: string }>("/api/auth/login", {
+      const body = await api<{ username: string }>("/api/v1/auth/login", {
         method: "POST",
         body: JSON.stringify({
           username: String(data.get("username") ?? ""),
@@ -280,13 +284,19 @@ export function DashboardApp() {
 
   async function logout() {
     try {
-      await api("/api/auth/logout", { method: "POST" });
+      await api("/api/v1/auth/logout", { method: "POST" });
     } catch {
       // The cookie is cleared when the API is reachable. A failed call keeps the session.
     }
+    clearCsrf();
     setOverview(null);
     setSocketHealth(null);
     setSession("anonymous");
+  }
+
+  async function setBot(action: "start" | "pause" | "stop") {
+    const body = await api<Overview["bot"]>(`/api/v1/system/${action}`, { method: "POST" });
+    setOverview((current) => (current ? { ...current, bot: body } : current));
   }
 
   const health = socketHealth ?? overview?.health ?? null;
@@ -341,7 +351,7 @@ export function DashboardApp() {
           <CardContent>
             <form
               method="post"
-              action={`${apiBase}/api/auth/login`}
+              action={`${apiBase}/api/v1/auth/login`}
               aria-labelledby={formId}
               onSubmit={onSubmit}
               noValidate
@@ -439,6 +449,29 @@ export function DashboardApp() {
               <CheckCard title="Worker" check={health.checks.worker} />
             </div>
           </section>
+
+          <section className="flex flex-col gap-3" aria-label="Bot control">
+            <h2 className="font-heading text-lg font-medium">Bot control</h2>
+            <Card>
+              <CardHeader>
+                <CardTitle>Stored state: {overview.bot.state}</CardTitle>
+                <CardDescription>{overview.bot.detail}</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                <Button type="button" className="min-h-12" onClick={() => void setBot("start")}>
+                  Start bot
+                </Button>
+                <Button type="button" variant="outline" className="min-h-12" onClick={() => void setBot("pause")}>
+                  Pause bot
+                </Button>
+                <Button type="button" variant="outline" className="min-h-12" onClick={() => void setBot("stop")}>
+                  Stop bot
+                </Button>
+              </CardContent>
+            </Card>
+          </section>
+
+          <EmptyChart />
 
           <section className="flex flex-col gap-3" aria-label="Execution">
             <h2 className="font-heading text-lg font-medium">Execution</h2>
