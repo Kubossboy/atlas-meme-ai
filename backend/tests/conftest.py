@@ -19,6 +19,11 @@ os.environ.setdefault(
 )
 os.environ.setdefault("COOKIE_SECURE", "false")
 os.environ.setdefault("COOKIE_SAMESITE", "lax")
+# Tests must not read developer credentials from the gitignored .env.
+os.environ["HELIUS_API_KEY"] = ""
+os.environ["BIRDEYE_API_KEY"] = ""
+os.environ["X_BEARER_TOKEN"] = ""
+os.environ["JUPITER_API_KEY"] = ""
 
 import pytest
 from httpx import ASGITransport, AsyncClient

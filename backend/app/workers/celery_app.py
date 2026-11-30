@@ -24,7 +24,7 @@ celery_app.conf.update(
         "collect-dexscreener": {"task": "atlas.collect.dexscreener", "schedule": 90.0},
         "collect-jupiter": {"task": "atlas.collect.jupiter", "schedule": 90.0},
         "collect-solana": {"task": "atlas.collect.solana", "schedule": 120.0},
-        "collect-keyed": {"task": "atlas.collect.keyed", "schedule": 180.0},
+        "collect-keyed": {"task": "atlas.collect.keyed", "schedule": 300.0},
     },
 )
 

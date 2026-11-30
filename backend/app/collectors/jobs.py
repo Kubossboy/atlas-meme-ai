@@ -13,10 +13,11 @@ from app.config import get_settings
 from app.providers.dexscreener import fetch_pairs, fetch_profiles
 from app.providers.http import ProviderRequestError
 from app.providers.jupiter import SOL_MINT, fetch_prices, fetch_sol_quote
+from app.logging_setup import redact
 from app.providers.keyed import (
     NEEDS_CREDENTIALS,
     fetch_birdeye_price,
-    fetch_helius_transactions,
+    fetch_helius_health,
     fetch_x_posts,
 )
 from app.providers.solana_rpc import fetch_health, fetch_signatures
@@ -104,19 +105,21 @@ def collect_helius_only(**http_kwargs) -> dict:
             record_provider(session, "helius", "unavailable", NEEDS_CREDENTIALS)
             session.commit()
             return {"detail": NEEDS_CREDENTIALS}
-        written = 0
-        for address in _watched():
-            written += store_wallet_events(
-                session,
-                fetch_helius_transactions(address, settings.helius_api_key, **http_kwargs),
-            )
-        detail = f"stored {written} transactions" if _watched() else "key set; no watchlist configured"
-        record_provider(session, "helius", "live" if _watched() else "unavailable", detail)
+        health = fetch_helius_health(settings.helius_api_key, **http_kwargs)
+        if not health["ok"]:
+            record_provider(session, "helius", "unavailable", "getHealth returned unhealthy")
+            session.commit()
+            return {"ok": False}
+        detail = "getHealth ok"
+        if _watched():
+            detail = "getHealth ok; wallet history stays on the public RPC to avoid enhanced-transaction credits"
+        record_provider(session, "helius", "live", detail)
+        log_collect(session, "helius", "helius getHealth", {"ok": True})
         session.commit()
-        return {"written": written, "detail": detail}
+        return {"ok": True}
     except Exception as exc:
         session.rollback()
-        record_provider(session, "helius", "unavailable", type(exc).__name__)
+        record_provider(session, "helius", "unavailable", redact(str(exc))[:200] or type(exc).__name__)
         session.commit()
         return {"error": type(exc).__name__}
     finally:

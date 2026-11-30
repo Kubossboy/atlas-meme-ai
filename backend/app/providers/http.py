@@ -51,12 +51,19 @@ def request_json(
     timeout: float = 10.0,
     attempts: int = 3,
     rate_limit_per_minute: int = 30,
+    rate_limit_per_second: int | None = None,
     redis_client: Any | None = None,
     send: Send | None = None,
     sleep: Sleep = time.sleep,
 ) -> Any:
     if redis_client is not None:
-        _enforce_rate_limit(redis_client, provider_id, rate_limit_per_minute, sleep)
+        _enforce_rate_limit(
+            redis_client,
+            provider_id,
+            rate_limit_per_minute,
+            sleep,
+            per_second=rate_limit_per_second,
+        )
     sender = send or _default_send
     last_detail = "request failed"
     for attempt in range(attempts):
@@ -87,7 +94,21 @@ def request_json(
     raise ProviderRequestError(provider_id, last_detail)
 
 
-def _enforce_rate_limit(redis_client: Any, provider_id: str, limit: int, sleep: Sleep) -> None:
+def _enforce_rate_limit(
+    redis_client: Any,
+    provider_id: str,
+    limit: int,
+    sleep: Sleep,
+    per_second: int | None = None,
+) -> None:
+    if per_second:
+        second_key = f"atlas:provider-rate:{provider_id}:s:{int(time.time())}"
+        second_count = int(redis_client.incr(second_key))
+        if second_count == 1:
+            redis_client.expire(second_key, 2)
+        if second_count > per_second:
+            sleep(1.0)
+            raise ProviderRequestError(provider_id, "local rate limit")
     bucket = int(time.time()) // 60
     key = f"atlas:provider-rate:{provider_id}:{bucket}"
     count = int(redis_client.incr(key))

@@ -91,7 +91,13 @@ def test_snapshot_dedup(client):
         session.close()
 
 
-def test_live_public_providers():
+def test_logs_redact_api_key_query():
+    from app.logging_setup import redact
+
+    leaked = "https://mainnet.example/?api-key=not-a-real-key&limit=1"
+    cleaned = redact(leaked)
+    assert "not-a-real-key" not in cleaned
+    assert "api-key=REDACTED" in cleaned
     health = fetch_health()
     assert health["ok"] is True
     from app.providers.dexscreener import fetch_profiles

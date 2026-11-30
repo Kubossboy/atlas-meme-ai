@@ -44,6 +44,7 @@ services:
       COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:43123,http://127.0.0.1:43123}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      HELIUS_API_KEY: ${HELIUS_API_KEY:-}
       RUN_MIGRATIONS: "true"
     restart: unless-stopped
     depends_on:
