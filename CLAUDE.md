@@ -3,14 +3,14 @@
 This repository is the whole handoff. Do not assume a previous chat. Read, in order:
 
 1. `AGENTS.md` — architecture, conventions, commands, and safety rules.
-2. `docs/PROGRESS.md` — what Phases 1 and 2 delivered, test results, and limitations.
+2. `docs/PROGRESS.md` — what Phases 1 through 3 delivered, test results, and limitations.
 3. `docs/MASTER_SPEC.md` — product source of truth. Section 19 is the phase plan.
 4. `docs/DEPLOYMENT.md` — VPS, TLS, backup, and restore.
 5. `.env.example` — every environment variable and where optional keys come from.
 
 ## What this is
 
-A private Solana memecoin intelligence app with paper trading only. Phase 2 data collection is running. Phase 3 has not started.
+A private Solana memecoin intelligence app with paper trading only. Phase 3 scoring is running on stored provider data. Phase 4 paper fills have not started.
 
 ## Safety (do not weaken these)
 
@@ -25,6 +25,7 @@ A private Solana memecoin intelligence app with paper trading only. Phase 2 data
 - `frontend/` — Next.js dashboard on port 43123.
 - `backend/app/api/v1.py` — REST API.
 - `backend/app/providers/` — DexScreener, Jupiter, public Solana RPC, Helius, Birdeye, X.
+- `backend/app/intelligence/` — wallet performance, token risk, market regime, social extraction, signal scores.
 - `backend/app/collectors/` — Celery jobs and Postgres persistence.
 - `backend/app/modules/catalog.py` — the eleven spec modules.
 - `backend/alembic/versions/` — schema. Add a new revision; do not rewrite shipped ones.
@@ -42,6 +43,6 @@ Dashboard: http://127.0.0.1:43123 (`atlas` / `atlas-local-dev` in development). 
 
 ## Next step
 
-Implement **Phase 3 — Intelligence** from `docs/MASTER_SPEC.md` (sections 5, 6, 7, 8, and 9) and the checklist in `AGENTS.md`. Do not start paper execution (Phase 4) in the same change. When the phase is done, update `docs/PROGRESS.md`.
+Implement **Phase 4 — Paper trading** from `docs/MASTER_SPEC.md` section 10 and the checklist in `AGENTS.md`. Do not add a signer or a live order path. When the phase is done, update `docs/PROGRESS.md`.
 
-Phases 4 through 7 remain: paper ledger and risk engine, full dashboard, financial and recovery tests, then deployment hardening. Details are in `AGENTS.md` and spec section 19.
+Phases 5 through 7 remain: the full dashboard, financial and recovery tests, then deployment hardening. Details are in `AGENTS.md` and spec section 19.

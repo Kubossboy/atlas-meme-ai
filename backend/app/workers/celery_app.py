@@ -1,7 +1,13 @@
 from celery import Celery
 from celery.signals import worker_ready
 
-from app.collectors.jobs import collect_dexscreener, collect_jupiter, collect_keyed, collect_solana
+from app.collectors.jobs import (
+    collect_dexscreener,
+    collect_intelligence,
+    collect_jupiter,
+    collect_keyed,
+    collect_solana,
+)
 from app.config import get_settings
 from app.logging_setup import configure_logging
 from app.safety import assert_safe_environment
@@ -25,6 +31,7 @@ celery_app.conf.update(
         "collect-jupiter": {"task": "atlas.collect.jupiter", "schedule": 90.0},
         "collect-solana": {"task": "atlas.collect.solana", "schedule": 120.0},
         "collect-keyed": {"task": "atlas.collect.keyed", "schedule": 300.0},
+        "collect-intelligence": {"task": "atlas.collect.intelligence", "schedule": 300.0},
     },
 )
 
@@ -54,9 +61,15 @@ def collect_keyed_task() -> dict:
     return collect_keyed()
 
 
+@celery_app.task(name="atlas.collect.intelligence")
+def collect_intelligence_task() -> dict:
+    return collect_intelligence()
+
+
 @worker_ready.connect
 def start_collectors(**_kwargs: object) -> None:
     collect_dex_task.delay()
     collect_jup_task.delay()
     collect_sol_task.delay()
     collect_keyed_task.delay()
+    collect_intelligence_task.delay()

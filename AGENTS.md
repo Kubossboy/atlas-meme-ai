@@ -4,9 +4,9 @@ Read this file, `CLAUDE.md`, `docs/PROGRESS.md`, and `docs/MASTER_SPEC.md` befor
 
 ## Purpose
 
-ATLAS MEME AI is a private Solana memecoin intelligence console with autonomous **paper** trading. It collects market data, and later phases will score tokens and simulate trades. It must never sign or submit a real Solana transaction, and it must never ask for or store a wallet private key or seed phrase.
+ATLAS MEME AI is a private Solana memecoin intelligence console with autonomous **paper** trading. It collects market data, scores tokens from stored observations, and later phases will simulate trades. It must never sign or submit a real Solana transaction, and it must never ask for or store a wallet private key or seed phrase.
 
-Current status: **Phase 2 is in place. Phase 3 has not started.**
+Current status: **Phase 3 scoring is in place. Phase 4 paper fills have not started.**
 
 ## Safety rules
 
@@ -16,7 +16,7 @@ Current status: **Phase 2 is in place. Phase 3 has not started.**
 - Provider API keys belong only in gitignored `.env`. Never put them in code, docs, fixtures, tests, or log lines. Logging redacts `api-key=` query values and the configured provider secrets.
 - Do not invent market data, prices, wallets, or social posts. If a provider fails or has no key, store nothing and report `unavailable`.
 - Jupiter quote responses may contain a transaction payload. Strip it before persistence. Never submit it.
-- An LLM must not bypass the risk engine. That engine does not exist yet; do not fake an approval path.
+- An LLM must not bypass the risk checks. Phase 3 stores a safety breakdown and can return `AVOID` or `WAIT`. It does not approve or place an order.
 
 ## Architecture
 
@@ -26,7 +26,8 @@ backend/app/api/          FastAPI routes. Public /health. Versioned /api/v1
 backend/app/auth.py       Single-user session cookie, scrypt check, CSRF
 backend/app/safety.py     Paper-only and secret-material guards
 backend/app/execution/    Paper gate. Refuses orders. No ledger yet.
-backend/app/modules/      Eleven spec modules. Most still report unavailable.
+backend/app/intelligence/  Wallet, risk, regime, social extraction, and signal scores
+backend/app/modules/      Eleven spec modules. Paper execution and portfolio stay unavailable.
 backend/app/providers/    Adapter HTTP client plus one module per provider
 backend/app/collectors/   Celery jobs that persist observations
 backend/app/workers/      Celery app and heartbeat
@@ -37,18 +38,18 @@ The API and worker use the host network so they can reach Postgres and Redis on 
 
 ### Eleven modules (`backend/app/modules/catalog.py`)
 
-| id | Spec name | Status after Phase 2 |
+| id | Spec name | Status after Phase 3 |
 | --- | --- | --- |
 | data_collection | Data Collection Engine | live once snapshots exist |
 | token_discovery | Token Discovery Engine | live once snapshots exist |
-| smart_wallet_intelligence | Smart Wallet Intelligence | unavailable (no scoring) |
-| social_intelligence | X / Social Intelligence | unavailable (no call extraction) |
-| onchain_analytics | On-chain Analytics | unavailable |
-| ai_decision | AI Decision Engine | unavailable |
-| risk_management | Risk Management Engine | unavailable |
+| smart_wallet_intelligence | Smart Wallet Intelligence | live once a performance row exists |
+| social_intelligence | X / Social Intelligence | live once posts are stored; otherwise needs `X_BEARER_TOKEN` |
+| onchain_analytics | On-chain Analytics | live once a public-RPC mint check is stored |
+| ai_decision | AI Decision Engine | live once a signal is stored |
+| risk_management | Risk Management Engine | safety breakdown stored with each signal; no order veto yet |
 | paper_execution | Paper Trading Execution Engine | gate only; ledger unavailable |
 | portfolio_analytics | Portfolio and Performance Analytics | unavailable |
-| web_dashboard | Web Dashboard | shell only; full pages are Phase 5 |
+| web_dashboard | Web Dashboard | operations page shows regime, signals, wallets, and tokens |
 | monitoring | Monitoring and Administration | health, logs, provider status |
 
 ### Provider adapters (`backend/app/providers/`)
@@ -57,14 +58,16 @@ The API and worker use the host network so they can reach Postgres and Redis on 
 | --- | --- | --- | --- |
 | dexscreener | `dexscreener.py` | none | Latest Solana token profiles, then pair data. |
 | jupiter | `jupiter.py` | optional `JUPITER_API_KEY` | Price v3 and a SOL→USDC quote. Transaction field is discarded. |
-| solana_rpc | `solana_rpc.py` | none | `getHealth`, plus `getSignaturesForAddress` when `WATCHED_WALLETS` is set. |
+| solana_rpc | `solana_rpc.py` | none | `getHealth`, signatures, mint account info, and one parsed transaction for a signer. |
 | helius | `keyed.py` | `HELIUS_API_KEY` | `getHealth` only (1 credit). No enhanced-transaction polling. |
 | birdeye | `keyed.py` | `BIRDEYE_API_KEY` | SOL price when a key is set. |
 | x | `keyed.py` | `X_BEARER_TOKEN` | Recent search when a bearer token is set. |
 
 Shared HTTP rules are in `providers/http.py`: timeout, retries, exponential backoff, Redis rate limit, JSON validation, and scrubbing of transaction fields. Quality is `live` (response age ≤ 45s), `delayed`, `stale` (> 300s), or `unavailable`.
 
-Collectors in `collectors/jobs.py` run from Celery beat: DexScreener and Jupiter every 90s, Solana RPC every 120s, keyed providers every 300s. Rows go through `collectors/store.py` into the section 13 tables. Duplicate snapshots for the same provider, source id, and token inside 45 seconds are skipped.
+Collectors in `collectors/jobs.py` run from Celery beat: DexScreener and Jupiter every 90s, Solana RPC every 120s, keyed providers and the intelligence job every 300s. The intelligence job uses public RPC, not Helius credits. Rows go through `collectors/store.py` into the section 13 tables. Duplicate snapshots for the same provider, source id, and token inside 45 seconds are skipped. Identical signal scores inside 20 minutes are not written again.
+
+Scoring lives in `backend/app/intelligence/`. Wallet realized PnL uses only rows with `attribution_status=swap` and an explicit `realized_pnl_usd`. Uncertain rows are counted and excluded. Classifications are the neutral labels from spec section 5. A ticker without a contract address does not become a social call. A missing factor is omitted and the remaining weights are renormalized. The market regime can return `NO TRADE`, which blocks `BUY`. The strategy row `multi-signal` stays disabled. No paper order, position, or trade is written.
 
 ## Conventions
 
@@ -73,7 +76,7 @@ Collectors in `collectors/jobs.py` run from Celery beat: DexScreener and Jupiter
 - Persist only fields the provider actually returned. Use `null` for missing prices. Do not substitute zero.
 - Alembic revisions are additive. Do not edit `0001_initial` or `0002_domain` after they have shipped.
 - API routes live under `/api/v1`. State-changing requests need the CSRF cookie and `X-CSRF-Token`.
-- Frontend is Next.js App Router, TypeScript, Tailwind 4, shadcn/ui. Dashboard data comes from `/api/v1/system/status` and `/api/v1/tokens`.
+- Frontend is Next.js App Router, TypeScript, Tailwind 4, shadcn/ui. Dashboard data comes from `/api/v1/system/status`, `/api/v1/tokens`, `/api/v1/signals`, `/api/v1/wallets`, and `/api/v1/analytics/performance`.
 - Tests belong in `backend/tests`. Use recorded JSON fixtures for parsers. A live smoke test may call public endpoints; it must not print secrets.
 - Logs are JSON. Run `configure_logging` so redaction stays on.
 
@@ -118,17 +121,11 @@ Pytest clears provider API keys in `tests/conftest.py` so a developer's `.env` c
 
 Follow `docs/MASTER_SPEC.md` section 19. Do one phase at a time. After each phase: run tests, fix failures, and update `docs/PROGRESS.md`.
 
-### Phase 3 — Intelligence (next)
+### Phase 3 — Intelligence (done)
 
-Spec sections 5, 6, 7, 8, and 9. Do not open paper positions.
+Spec sections 5, 6, 7, 8, and 9. Signals are stored and explained. They are not executed.
 
-- Wallet performance from stored `wallet_transactions`. Mark attribution `uncertain` unless a swap is explicit. Do not treat transfers as buys or sells.
-- Social call extraction from stored `social_posts`: ticker plus mint when present. Never score a ticker alone.
-- Token risk from mint/freeze authority and concentration when the chain data actually contains those fields.
-- Market regime from SOL price and collected liquidity. It must be able to say no-trade.
-- Signal scores with the initial weights in spec section 9, stored in `trading_signals` and `signal_evidence`, with the strategy version. No execution.
-
-### Phase 4 — Paper trading
+### Phase 4 — Paper trading (next)
 
 Spec section 10. Still no live signing.
 

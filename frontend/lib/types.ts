@@ -57,6 +57,60 @@ export type ExecutionState = {
   detail: string;
 };
 
+export type SignalFactor = {
+  factor: string;
+  weight: number;
+  score: number | null;
+  used: boolean;
+  note: string;
+};
+
+export type SignalRow = {
+  id: number;
+  mint: string | null;
+  symbol: string | null;
+  action: string;
+  created_at: string;
+  scores: {
+    score: number | null;
+    confidence: number;
+    risk_score: number | null;
+    reasons: string[];
+    factors: SignalFactor[];
+    missing_factors: string[];
+  };
+  evidence: {
+    confirmed_facts?: string[];
+    risk_indicators?: string[];
+    unknown?: string[];
+    data_quality?: string;
+  } | null;
+};
+
+export type WalletRow = {
+  address: string;
+  chain: string;
+  classification: string | null;
+  metrics: {
+    reliable?: boolean;
+    realized_pnl_usd?: number | null;
+    win_rate?: number | null;
+    excluded_uncertain_events?: number;
+  } | null;
+};
+
+export type MarketRegime = {
+  status: string;
+  detail: string;
+  regime: {
+    regime: string;
+    recommendation: string;
+    reasons: string[];
+    sol_return: number | null;
+    median_liquidity_usd: number | null;
+  } | null;
+};
+
 export type Overview = {
   username: string;
   health: Health;

@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
     log.info(
         "startup",
         version=__version__,
-        phase=1,
+        phase=3,
         execution_mode="paper",
         atlas_env=settings.atlas_env,
     )

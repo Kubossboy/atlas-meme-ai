@@ -102,6 +102,7 @@ def store_market_rows(session: Session, rows: list[dict]) -> int:
             "liquidity_usd": row.get("liquidity_usd"),
             "market_cap": row.get("market_cap"),
             "volume_h24": row.get("volume_h24"),
+            "price_change_24h": row.get("price_change_24h"),
             "quality": row["quality"],
             "dex": row.get("dex"),
             "block_id": row.get("block_id"),
@@ -147,6 +148,27 @@ def store_wallet_events(session: Session, events: list[dict]) -> int:
         )
         if exists is not None:
             continue
+        status = event.get("attribution_status")
+        if status not in {"swap", "uncertain"}:
+            status = "uncertain"
+        raw = {
+            "provider": event["provider"],
+            "err": event.get("err"),
+            "tx_type": event.get("tx_type"),
+            "quality": event.get("quality"),
+        }
+        for key in (
+            "side",
+            "mint",
+            "realized_pnl_usd",
+            "unrealized_pnl_usd",
+            "cost_basis_usd",
+            "notional_usd",
+            "holding_seconds",
+            "early_entry",
+        ):
+            if key in event:
+                raw[key] = event[key]
         session.add(
             WalletTransaction(
                 wallet_id=wallet.id,
@@ -154,13 +176,8 @@ def store_wallet_events(session: Session, events: list[dict]) -> int:
                 slot=event.get("slot"),
                 observed_at=event.get("observed_at"),
                 retrieved_at=event.get("retrieved_at") or datetime.now(timezone.utc),
-                attribution_status="uncertain",
-                raw={
-                    "provider": event["provider"],
-                    "err": event.get("err"),
-                    "tx_type": event.get("tx_type"),
-                    "quality": event.get("quality"),
-                },
+                attribution_status=status,
+                raw=raw,
             )
         )
         written += 1

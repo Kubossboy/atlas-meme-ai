@@ -100,7 +100,7 @@ async def test_health_reports_database_and_redis(client):
     assert body["execution_mode"] == "paper"
     assert body["paper_only"] is True
     assert body["live_trading_enabled"] is False
-    assert body["phase"] == 1
+    assert body["phase"] == 3
     assert body["checks"]["database"]["status"] == "ok"
     assert body["checks"]["redis"]["status"] == "ok"
     assert body["checks"]["worker"]["status"] == "ok"

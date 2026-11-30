@@ -177,3 +177,25 @@ def collect_keyed(**http_kwargs) -> dict:
         "x": collect_x_only(**http_kwargs),
     }
 
+
+def collect_intelligence(**http_kwargs) -> dict:
+    """Score stored observations. Public RPC only. Does not place paper trades."""
+    from app.intelligence.run import enrich_chain_facts, refresh_wallet_performance, score_stored_tokens
+
+    settings = get_settings()
+    session = session_factory()()
+    try:
+        chain = enrich_chain_facts(session, settings.solana_rpc_url, **http_kwargs)
+        wallets = refresh_wallet_performance(session)
+        scored = score_stored_tokens(session)
+        log_collect(session, "intelligence", "intelligence pass", {**chain, "wallets": wallets, **scored})
+        session.commit()
+        return {**chain, "wallets": wallets, **scored}
+    except Exception as exc:
+        session.rollback()
+        log_collect(session, "intelligence", "intelligence failed", {"error": type(exc).__name__})
+        session.commit()
+        return {"error": type(exc).__name__}
+    finally:
+        session.close()
+

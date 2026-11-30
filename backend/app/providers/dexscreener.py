@@ -29,6 +29,7 @@ class DexPair(BaseModel):
     fdv: float | None = None
     liquidity: dict | None = None
     volume: dict | None = None
+    priceChange: dict | None = None
     pairCreatedAt: int | None = None
 
 
@@ -72,6 +73,9 @@ def normalize_pairs(payload: Any, *, retrieved_at: datetime, age_seconds: int | 
         volume = None
         if isinstance(pair.volume, dict):
             volume = pair.volume.get("h24")
+        price_change = None
+        if isinstance(pair.priceChange, dict):
+            price_change = pair.priceChange.get("h24")
         quality = quality_from_age(age_seconds, observation_missing=True)
         row = {
             "provider": "dexscreener",
@@ -86,6 +90,7 @@ def normalize_pairs(payload: Any, *, retrieved_at: datetime, age_seconds: int | 
             "liquidity_usd": liquidity,
             "market_cap": pair.marketCap,
             "volume_h24": volume,
+            "price_change_24h": price_change,
             "dex": pair.dexId,
         }
         current = best.get(mint)

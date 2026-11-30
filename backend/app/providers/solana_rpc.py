@@ -99,3 +99,58 @@ def fetch_signatures(address: str, url: str = DEFAULT_RPC, **http_kwargs: Any) -
             }
         )
     return rows
+
+
+def fetch_mint_authorities(mint: str, url: str = DEFAULT_RPC, **http_kwargs: Any) -> dict:
+    result = _rpc(url, "getAccountInfo", [mint, {"encoding": "jsonParsed"}], **http_kwargs)
+    value = result.get("value") if isinstance(result, dict) else None
+    parsed = None
+    if isinstance(value, dict):
+        data = value.get("data")
+        if isinstance(data, dict):
+            parsed = data.get("parsed", {}).get("info") if isinstance(data.get("parsed"), dict) else None
+    if not isinstance(parsed, dict):
+        return {"mint_authority_active": None, "freeze_authority_active": None}
+    return {
+        "mint_authority_active": parsed.get("mintAuthority") is not None,
+        "freeze_authority_active": parsed.get("freezeAuthority") is not None,
+    }
+
+
+def fetch_signer(signature: str, url: str = DEFAULT_RPC, **http_kwargs: Any) -> dict | None:
+    result = _rpc(
+        url,
+        "getTransaction",
+        [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}],
+        **http_kwargs,
+    )
+    if not isinstance(result, dict):
+        return None
+    message = result.get("transaction", {}).get("message", {})
+    signer = None
+    for key in message.get("accountKeys", []):
+        if isinstance(key, dict) and key.get("signer"):
+            signer = key.get("pubkey")
+            break
+        if isinstance(key, str):
+            signer = key
+            break
+    programs = []
+    for instruction in message.get("instructions", []):
+        if isinstance(instruction, dict) and instruction.get("programId"):
+            programs.append(instruction["programId"])
+    swap_programs = {
+        "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+        "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+        "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+    }
+    if not signer:
+        return None
+    return {
+        "address": signer,
+        "signature": signature,
+        "attribution_status": "swap" if swap_programs.intersection(programs) else "uncertain",
+        "side": None,
+        "realized_pnl_usd": None,
+    }
+

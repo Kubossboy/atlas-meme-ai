@@ -40,6 +40,8 @@ from app.models import (
     Wallet,
     WalletPerformance,
     WalletTransaction,
+    MarketEvent,
+    SignalEvidence,
 )
 from app.modules import MODULES
 from app.providers.keyed import NEEDS_CREDENTIALS
@@ -235,8 +237,8 @@ def bot_payload(state: str) -> dict:
         "state": state,
         "engines": "unavailable",
         "detail": (
-            "Control flag only. Collectors run on the worker. Scoring and paper "
-            "execution are not implemented/unavailable."
+            "Control flag only. Collectors and the intelligence job run on the worker. "
+            "Paper execution is not implemented."
         ),
     }
 
@@ -266,12 +268,30 @@ async def system_status(request: Request) -> dict:
         state = await bot_state(session)
         providers = await provider_reports(session)
         collected = await count_rows(session, TokenSnapshot)
+        signals = await count_rows(session, TradingSignal)
+        wallets = await count_rows(session, WalletPerformance)
+        posts = await count_rows(session, SocialPost)
+        authorities = await session.scalar(
+            select(func.count()).select_from(MarketEvent).where(MarketEvent.event_type == "mint_authorities")
+        )
     module_rows = [item.model_dump() for item in modules]
+    overrides = {}
     if collected:
-        for item in module_rows:
-            if item["id"] in {"data_collection", "token_discovery"}:
-                item["status"] = "live"
-                item["detail"] = f"{collected} snapshots stored"
+        overrides["data_collection"] = f"{collected} snapshots stored"
+        overrides["token_discovery"] = f"{collected} snapshots stored"
+    if wallets:
+        overrides["smart_wallet_intelligence"] = f"{wallets} wallet performance rows"
+    if posts:
+        overrides["social_intelligence"] = f"{posts} stored posts"
+    if authorities:
+        overrides["onchain_analytics"] = f"{authorities} mint authority checks"
+    if signals:
+        overrides["ai_decision"] = f"{signals} scored signals"
+        overrides["risk_management"] = f"{signals} signals include a safety breakdown"
+    for item in module_rows:
+        if item["id"] in overrides:
+            item["status"] = "live"
+            item["detail"] = overrides[item["id"]]
     return {
         "username": username,
         "health": await snapshot(request),
@@ -413,15 +433,37 @@ async def token_detail(mint: str, request: Request) -> dict:
     async with request.app.state.session_factory() as session:
         row = await session.scalar(select(Token).where(Token.mint == mint))
         snap = None
+        signal = None
+        evidence = None
         if row is not None:
             snap = await session.scalar(
                 select(TokenSnapshot)
                 .where(TokenSnapshot.token_id == row.id)
                 .order_by(TokenSnapshot.retrieved_at.desc())
             )
+            signal = await session.scalar(
+                select(TradingSignal)
+                .where(TradingSignal.token_id == row.id)
+                .order_by(TradingSignal.created_at.desc())
+            )
+            if signal is not None:
+                evidence = await session.scalar(
+                    select(SignalEvidence).where(SignalEvidence.signal_id == signal.id)
+                )
     if row is None:
         raise HTTPException(status_code=404, detail="token not found")
     payload = snap.payload if snap else {}
+    safety = None
+    if signal is not None:
+        scores = signal.scores or {}
+        safety = {
+            "action": signal.action,
+            "score": scores.get("score"),
+            "risk_score": scores.get("risk_score"),
+            "factors": scores.get("factors"),
+            "reasons": scores.get("reasons"),
+            "evidence": evidence.detail if evidence else None,
+        }
     return {
         "mint": row.mint,
         "symbol": row.symbol,
@@ -431,6 +473,7 @@ async def token_detail(mint: str, request: Request) -> dict:
         "quality": snap.quality_status if snap else "unavailable",
         "provider": snap.source_provider if snap else None,
         "observed_at": snap.observed_at.isoformat() if snap and snap.observed_at else None,
+        "safety": safety,
         "status": snap.quality_status if snap else "unavailable",
         "detail": "stored observation" if snap else UNAVAILABLE,
     }
@@ -445,11 +488,29 @@ async def wallets(
     require_user(request, get_settings())
     async with request.app.state.session_factory() as session:
         total = await count_rows(session, Wallet)
-        rows = (await session.scalars(select(Wallet).order_by(Wallet.created_at.desc()).limit(page_size))).all()
+        offset = (page - 1) * page_size
+        rows = (
+            await session.scalars(
+                select(Wallet).order_by(Wallet.created_at.desc()).offset(offset).limit(page_size)
+            )
+        ).all()
+        metrics = {}
+        if rows:
+            perf_rows = (
+                await session.scalars(
+                    select(WalletPerformance).where(WalletPerformance.wallet_id.in_([row.id for row in rows]))
+                )
+            ).all()
+            metrics = {row.wallet_id: row.metrics for row in perf_rows}
         tx_count = await count_rows(session, WalletTransaction)
     return {
         "items": [
-            {"address": row.address, "chain": row.chain, "classification": row.classification}
+            {
+                "address": row.address,
+                "chain": row.chain,
+                "classification": row.classification,
+                "metrics": metrics.get(row.id),
+            }
             for row in rows
         ],
         "page": page,
@@ -468,13 +529,18 @@ async def wallet_detail(address: str, request: Request) -> dict:
         raise HTTPException(status_code=422, detail="address is invalid")
     async with request.app.state.session_factory() as session:
         row = await session.scalar(select(Wallet).where(Wallet.address == address))
+        metrics = None
+        if row is not None:
+            perf = await session.scalar(select(WalletPerformance).where(WalletPerformance.wallet_id == row.id))
+            metrics = perf.metrics if perf else None
     if row is None:
         raise HTTPException(status_code=404, detail="wallet not found")
     return {
         "address": row.address,
         "classification": row.classification,
-        "status": "unavailable",
-        "detail": UNAVAILABLE,
+        "metrics": metrics,
+        "status": "ok" if metrics else "unavailable",
+        "detail": "stored performance" if metrics else "no performance row yet",
     }
 
 
@@ -515,7 +581,27 @@ async def social_calls(
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict:
     require_user(request, get_settings())
-    return await empty_page(request, SocialCall, page, page_size)
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, SocialCall)
+        rows = (
+            await session.scalars(select(SocialCall).order_by(SocialCall.created_at.desc()).limit(page_size))
+        ).all()
+    return {
+        "items": [
+            {
+                "mint": row.mint,
+                "ticker": row.ticker,
+                "evidence": row.evidence,
+                "called_at": row.called_at.isoformat() if row.called_at else None,
+            }
+            for row in rows
+        ],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if rows else "unavailable",
+        "detail": "stored contract mentions" if rows else NEEDS_CREDENTIALS,
+    }
 
 
 @router.get("/signals")
@@ -525,7 +611,46 @@ async def signals(
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict:
     require_user(request, get_settings())
-    return await empty_page(request, TradingSignal, page, page_size)
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, TradingSignal)
+        offset = (page - 1) * page_size
+        rows = (
+            await session.scalars(
+                select(TradingSignal).order_by(TradingSignal.created_at.desc()).offset(offset).limit(page_size)
+            )
+        ).all()
+        tokens = {}
+        evidence = {}
+        if rows:
+            token_rows = (
+                await session.scalars(select(Token).where(Token.id.in_([row.token_id for row in rows])))
+            ).all()
+            tokens = {row.id: row for row in token_rows}
+            evidence_rows = (
+                await session.scalars(
+                    select(SignalEvidence).where(SignalEvidence.signal_id.in_([row.id for row in rows]))
+                )
+            ).all()
+            evidence = {row.signal_id: row.detail for row in evidence_rows}
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "mint": tokens[row.token_id].mint if row.token_id in tokens else None,
+                "symbol": tokens[row.token_id].symbol if row.token_id in tokens else None,
+                "action": row.action,
+                "scores": row.scores,
+                "evidence": evidence.get(row.id),
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if rows else "unavailable",
+        "detail": "scored signals" if rows else "no signals scored yet",
+    }
 
 
 @router.get("/trades")
@@ -554,9 +679,17 @@ async def performance(request: Request) -> dict:
     async with request.app.state.session_factory() as session:
         wallets = await count_rows(session, WalletPerformance)
         social = await count_rows(session, SocialPerformance)
+        regime = await session.scalar(
+            select(MarketEvent)
+            .where(MarketEvent.event_type == "market_regime")
+            .order_by(MarketEvent.retrieved_at.desc())
+        )
+    payload = regime.payload if regime else None
     return {
-        "status": "unavailable",
-        "detail": UNAVAILABLE,
+        "status": "ok" if payload else "unavailable",
+        "detail": "latest stored market regime" if payload else "no market regime stored yet",
+        "regime": payload,
+        "observed_at": regime.retrieved_at.isoformat() if regime else None,
         "wallet_performance_rows": wallets,
         "social_performance_rows": social,
     }
@@ -569,7 +702,19 @@ async def strategies(
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict:
     require_user(request, get_settings())
-    return await empty_page(request, TradingStrategy, page, page_size)
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, TradingStrategy)
+        rows = (
+            await session.scalars(select(TradingStrategy).order_by(TradingStrategy.created_at.desc()).limit(page_size))
+        ).all()
+    return {
+        "items": [{"id": row.id, "name": row.name, "enabled": row.enabled} for row in rows],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if rows else "unavailable",
+        "detail": "stored strategies stay disabled until a later phase" if rows else "no strategy stored yet",
+    }
 
 
 @router.post("/strategies")

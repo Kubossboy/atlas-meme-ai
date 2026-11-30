@@ -48,7 +48,10 @@ def normalize_prices(payload: Any, *, retrieved_at: datetime) -> list[dict]:
                 "market_cap": None,
                 "volume_h24": None,
                 "block_id": price.blockId,
-                "price_change_24h": price.priceChange24h,
+                # Jupiter v3 returns a fraction. The rest of the app stores percent.
+                "price_change_24h": None
+                if price.priceChange24h is None
+                else price.priceChange24h * 100,
             }
         )
     return rows

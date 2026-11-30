@@ -37,7 +37,7 @@ import {
 } from "@/components/ui/table";
 import { ApiError, api, apiBase, clearCsrf, wsUrl } from "@/lib/api";
 import { EmptyChart } from "@/components/empty-chart";
-import type { Health, NamedStatus, Overview, TokenRow } from "@/lib/types";
+import type { Health, MarketRegime, NamedStatus, Overview, SignalRow, TokenRow, WalletRow } from "@/lib/types";
 
 type SessionState = "loading" | "anonymous" | "authenticated" | "offline";
 
@@ -138,6 +138,9 @@ export function DashboardApp() {
   const [pending, setPending] = useState(false);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [tokens, setTokens] = useState<TokenRow[]>([]);
+  const [signals, setSignals] = useState<SignalRow[]>([]);
+  const [wallets, setWallets] = useState<WalletRow[]>([]);
+  const [regime, setRegime] = useState<MarketRegime | null>(null);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [socketState, setSocketState] = useState("disconnected");
   const [socketHealth, setSocketHealth] = useState<Health | null>(null);
@@ -176,13 +179,21 @@ export function DashboardApp() {
 
     async function load() {
       try {
-        const body = await api<Overview>("/api/v1/system/status");
-        const tokenPage = await api<{ items: TokenRow[] }>("/api/v1/tokens");
+        const [body, tokenPage, signalPage, walletPage, market] = await Promise.all([
+          api<Overview>("/api/v1/system/status"),
+          api<{ items: TokenRow[] }>("/api/v1/tokens"),
+          api<{ items: SignalRow[] }>("/api/v1/signals"),
+          api<{ items: WalletRow[] }>("/api/v1/wallets"),
+          api<MarketRegime>("/api/v1/analytics/performance"),
+        ]);
         if (cancelled) {
           return;
         }
         setOverview(body);
         setTokens(tokenPage.items);
+        setSignals(signalPage.items);
+        setWallets(walletPage.items);
+        setRegime(market);
         setOverviewError(null);
         setUsername(body.username);
       } catch (error: unknown) {
@@ -493,6 +504,97 @@ export function DashboardApp() {
                 <span className="text-sm">paper ledger</span>
               </CardContent>
             </Card>
+          </section>
+
+          <section className="flex flex-col gap-3" aria-label="Market regime">
+            <h2 className="font-heading text-lg font-medium">Market regime</h2>
+            {regime?.regime ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle>{regime.regime.regime}</CardTitle>
+                  <CardDescription>{regime.regime.recommendation}</CardDescription>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-1 text-sm">
+                  {regime.regime.reasons.map((reason) => (
+                    <p key={reason}>{reason}</p>
+                  ))}
+                  <p>
+                    SOL return {regime.regime.sol_return ?? "unknown"}. Median liquidity{" "}
+                    {regime.regime.median_liquidity_usd ?? "unknown"}.
+                  </p>
+                </CardContent>
+              </Card>
+            ) : (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>No market regime yet</EmptyTitle>
+                  <EmptyDescription>
+                    The intelligence job has not stored a regime from collected prices.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            )}
+          </section>
+
+          <section className="flex flex-col gap-3" aria-label="Signals">
+            <h2 className="font-heading text-lg font-medium">Signals</h2>
+            {signals.length === 0 ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>No signals scored yet</EmptyTitle>
+                  <EmptyDescription>
+                    Scoring waits for stored token observations. Missing social data stays out of the score.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <StatusTable
+                caption="Signals"
+                rows={signals.map((signal) => ({
+                  id: signal.symbol ? `${signal.symbol} ${signal.mint}` : signal.mint ?? String(signal.id),
+                  status: signal.action,
+                  detail: [
+                    signal.scores.score === null ? "no score" : `score ${signal.scores.score}`,
+                    `confidence ${signal.scores.confidence}`,
+                    signal.scores.reasons.join("; "),
+                    signal.scores.factors
+                      .map((factor) =>
+                        factor.used ? `${factor.factor} ${factor.score}` : `${factor.factor} omitted`,
+                      )
+                      .join(", "),
+                    signal.evidence?.unknown?.length
+                      ? `unknown ${signal.evidence.unknown.join(", ")}`
+                      : "no unknown safety fields",
+                  ].join(" · "),
+                }))}
+              />
+            )}
+          </section>
+
+          <section className="flex flex-col gap-3" aria-label="Wallets">
+            <h2 className="font-heading text-lg font-medium">Wallets</h2>
+            {wallets.length === 0 ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>No wallets observed yet</EmptyTitle>
+                  <EmptyDescription>
+                    Public RPC discovery stores a signer only when a recent pair transaction is readable.
+                    Uncertain attribution is excluded from performance.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <StatusTable
+                caption="Wallets"
+                rows={wallets.map((wallet) => ({
+                  id: wallet.address,
+                  status: wallet.classification ?? "unclassified",
+                  detail: wallet.metrics
+                    ? `reliable ${wallet.metrics.reliable ? "yes" : "no"} · realized ${wallet.metrics.realized_pnl_usd ?? "none"} · excluded uncertain ${wallet.metrics.excluded_uncertain_events ?? 0}`
+                    : "no performance row yet",
+                }))}
+              />
+            )}
           </section>
 
           <section className="flex flex-col gap-3" aria-label="Collected tokens">
