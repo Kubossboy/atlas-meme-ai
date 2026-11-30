@@ -44,7 +44,13 @@ services:
       COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:43123,http://127.0.0.1:43123}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-https://api.mainnet-beta.solana.com}
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
+      BIRDEYE_API_KEY: ${BIRDEYE_API_KEY:-}
+      X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
+      JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+      WATCHED_WALLETS: ${WATCHED_WALLETS:-}
+      X_SEARCH_QUERY: ${X_SEARCH_QUERY:-solana}
       RUN_MIGRATIONS: "true"
     restart: unless-stopped
     depends_on:
