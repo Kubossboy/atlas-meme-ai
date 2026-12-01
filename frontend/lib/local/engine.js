@@ -29,6 +29,7 @@ export const DEFAULTS = Object.freeze({
   networkFeeUsd: 0.002,
   priorityFeeUsd: 0.02,
   entryCooldownMinutes: 15,
+  stopLossCooldownHours: 24,
 });
 
 // Lite factors. The full app also has smart-wallet and X factors; Lite
@@ -362,12 +363,16 @@ function recordOrder(state, now, order) {
   return row;
 }
 
-export function sizeEntry(state, mint) {
+export function sizeEntry(state, mint, now = Date.now()) {
   const c = state.config;
   const book = portfolio(state);
   const reasons = [];
   if (state.positions.some((p) => p.status === "open" && p.mint === mint)) reasons.push("a position in this token is already open");
   if (book.openPositions >= c.maxOpenPositions) reasons.push(`max ${c.maxOpenPositions} open positions`);
+  const stoppedAt = state.positions.find((p) => p.mint === mint && p.exitReason === "stop_loss")?.closedAt;
+  if (stoppedAt != null && now - stoppedAt < (c.stopLossCooldownHours ?? 24) * 3600e3) {
+    reasons.push(`stopped out of this token in the last ${c.stopLossCooldownHours ?? 24} hours`);
+  }
   if (book.dayStartEquity > 0 && book.dailyPnl <= -book.dayStartEquity * c.dailyLossLimitPct) reasons.push("daily loss limit reached");
   if (reasons.length) return { allowed: false, reasons };
   const riskSize = (book.equity * Math.min(c.riskPerTradePct, c.maxRiskPerTradePct)) / c.stopLossPct;
@@ -455,7 +460,7 @@ function openPosition(state, signal, quote, now) {
   const key = `${signal.mint}:${Math.floor(now / (c.entryCooldownMinutes * 60e3))}`;
   if (state.handled[key]) return { action: "already_handled" };
   const problem = quoteProblem(quote, c) ?? (quote.liquidityUsd < c.minLiquidityUsd ? "liquidity below minimum" : null);
-  const sizing = problem ? { allowed: false, reasons: [problem] } : sizeEntry(state, signal.mint);
+  const sizing = problem ? { allowed: false, reasons: [problem] } : sizeEntry(state, signal.mint, now);
   if (!sizing.allowed) {
     const reason = sizing.reasons.join("; ");
     riskEvent(state, now, "entry_refused", reason, signal.mint);

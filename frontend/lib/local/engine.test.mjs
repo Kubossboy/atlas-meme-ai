@@ -15,6 +15,7 @@ import {
   scoreToken,
   simulateBuy,
   simulateSell,
+  sizeEntry,
   validateConfig,
 } from "./engine.js";
 
@@ -227,4 +228,15 @@ test("orders and risk events are recorded; a disabled strategy opens nothing", (
   runCycle(stale, market(T0), T0);
   runCycle(stale, market(T0 - 3600e3), T0 + 60e3);
   assert.ok(stale.riskEvents.some((e) => e.kind === "entry_refused" && /stale/.test(e.reason)));
+});
+
+test("no re-entry into a token within 24 hours of its stop loss", () => {
+  const s = newState();
+  const now = 1_800_000_000_000;
+  s.positions.push({ id: 1, mint: "FixtureMint11111111111111111111111111111111", status: "closed", exitReason: "stop_loss", closedAt: now - 3600e3, quantity: 0, costBasis: 0, realized: -5 });
+  const blocked = sizeEntry(s, "FixtureMint11111111111111111111111111111111", now);
+  assert.equal(blocked.allowed, false);
+  assert.match(blocked.reasons.join(), /stopped out of this token/);
+  assert.equal(sizeEntry(s, "FixtureMint11111111111111111111111111111111", now + 24 * 3600e3).allowed, true);
+  assert.equal(sizeEntry(s, "FixtureOther1111111111111111111111111111111", now).allowed, true);
 });
