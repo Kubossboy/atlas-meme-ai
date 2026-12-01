@@ -1,4 +1,4 @@
-:HL["/atlas-meme-ai/_next/static/chunks/3pr2qjrbeoccx.css","style"]
+:HL["/atlas-meme-ai/_next/static/chunks/0zgwuil-wf1jw.css","style"]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"/_not-found","h":96,"c":"$Q2"}]]
-0:{"b":"eoojF8IaengUUY2bo17sC","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"l-KRi0PgYgFRzAit0DVJl","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
