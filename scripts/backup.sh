@@ -30,7 +30,10 @@ if [ ! -s "$partial" ]; then
   exit 1
 fi
 # Verify the archive is readable and contains the ledger before keeping it.
-if ! $COMPOSE exec -T postgres pg_restore --list <"$partial" | grep -q "TABLE DATA public paper_ledger_entries"; then
+# Read the whole listing first: `pg_restore | grep -q` would end the pipe early,
+# and with pipefail the SIGPIPE makes a good archive look broken.
+if ! listing="$($COMPOSE exec -T postgres pg_restore --list <"$partial")" \
+  || ! grep -q "TABLE DATA public paper_ledger_entries" <<<"$listing"; then
   echo "backup failed: archive unreadable or missing paper_ledger_entries" >&2
   rm -f "$partial"
   exit 1
