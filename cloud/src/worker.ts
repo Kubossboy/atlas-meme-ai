@@ -33,8 +33,8 @@ export interface Env {
 type Any = any;
 
 const CYCLE_MS = 60_000;
-/** Cloudflare's free plan allows 50 outgoing requests per invocation; the market pass uses about 8. */
-const WALLET_REQUEST_BUDGET = 30;
+/** At most 20 Helius requests a minute: under the free plan's 50 outgoing requests per invocation (the market pass uses about 8) and about 0.9M Helius credits a month at most. */
+const WALLET_REQUEST_BUDGET = 20;
 const LOGIN_MAX_FAILURES = 5;
 const LOGIN_LOCK_MS = 15 * 60_000;
 const STATE_PREFIX = "s:";
