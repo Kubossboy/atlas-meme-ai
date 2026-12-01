@@ -24,6 +24,8 @@ export const SIGNATURES_PER_POLL = 10;
 export const BOOTSTRAP_WINDOW_MS = 24 * 3600_000;
 export const SMART_WINDOW_MS = 6 * 3600_000;
 export const MAX_WALLETS = 25;
+/** Highest transaction version we can parse (legacy, v0, v1). */
+const MAX_TX_VERSION = 1;
 const MAX_EVENTS = 500;
 
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -176,10 +178,17 @@ export async function pollWallets(key, tracking, wallets, now = Date.now(), opti
             break;
           }
           budget -= 1;
-          const tx = await rpc(key, "getTransaction", [
-            sig.signature,
-            { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" },
-          ]);
+          let tx = null;
+          try {
+            tx = await rpc(key, "getTransaction", [
+              sig.signature,
+              { encoding: "jsonParsed", maxSupportedTransactionVersion: MAX_TX_VERSION, commitment: "confirmed" },
+            ]);
+          } catch (error) {
+            // A key or rate-limit problem stops the poll; one unreadable transaction is skipped.
+            if (/key|rate limit/.test(error instanceof Error ? error.message : "")) throw error;
+            tracking.skipped = (tracking.skipped ?? 0) + 1;
+          }
           for (const event of eventsFromTransaction(tx, wallet, sig.signature)) {
             const id = `${event.signature}:${event.mint}`;
             if (seen.has(id)) continue;

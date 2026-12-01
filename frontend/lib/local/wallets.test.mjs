@@ -164,3 +164,27 @@ test("a request budget stops polling without skipping transactions", async () =>
     globalThis.fetch = original;
   }
 });
+
+test("an unreadable transaction is skipped, not retried forever", async () => {
+  const now = 1_700_000_100_000;
+  const original = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === "getSignaturesForAddress") {
+      return { ok: true, status: 200, json: async () => ({ result: [{ signature: "good", blockTime: 1_700_000_000, err: null }, { signature: "bad", blockTime: 1_700_000_000, err: null }] }) };
+    }
+    assert.equal(body.params[1].maxSupportedTransactionVersion, 1);
+    if (body.params[0] === "bad") return { ok: true, status: 200, json: async () => ({ error: { message: "Transaction version (2) is not supported" } }) };
+    return { ok: true, status: 200, json: async () => ({ result: tx({ post: [bal(WALLET, MINT, 5)] }) }) };
+  };
+  try {
+    const tracking = {};
+    await pollWallets("key", tracking, [WALLET], now);
+    assert.equal(tracking.events.length, 1);
+    assert.equal(tracking.skipped, 1);
+    assert.equal(tracking.cursors[WALLET].lastSignature, "good");
+    assert.equal(tracking.cursors[WALLET].error, null);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
