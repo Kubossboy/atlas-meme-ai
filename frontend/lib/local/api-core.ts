@@ -5,6 +5,20 @@
 // Nothing here can sign or submit a transaction.
 
 import { DEFAULTS, WEIGHTS, closePosition, portfolio, replayCash, validateConfig } from "./engine.js";
+import {
+  EVALUATE_EVERY_MS,
+  MIN_AGE_MS,
+  MIN_LEAD,
+  MIN_TRADES,
+  WINDOW_MS,
+  bookStats,
+  ensureLearning,
+  evaluate,
+  factorStats,
+  liveParams,
+  revert,
+  sanitize,
+} from "./learning.js";
 import { MAX_WALLETS, SMART_WINDOW_MS, isAddress, smartMoney } from "./wallets.js";
 
 export type ApiContext = {
@@ -555,8 +569,9 @@ export async function handleApi(ctx: ApiContext, method: string, path: string, b
           id: 1,
           version: 1,
           config: {
-            weights: WEIGHTS,
-            buy_rule: "score >= 70, confidence >= 0.6, at least 3 factors, safety >= 55, tradeable market, 24h change < 100%",
+            weights: s.strategy?.weights ?? WEIGHTS,
+            buy_rule: `score >= ${s.strategy?.buyScore ?? 70}, confidence >= 0.6, at least 3 factors, safety >= 55, tradeable market, 24h change < 100%`,
+            tuned_by: s.strategy ? "self-learning (see Self-learning below)" : "initial weights",
             note: "this version replaces the X factor with trading activity (24h volume / pool liquidity); smart_money counts watched wallets (Helius) that bought in the last 6 hours",
           },
           approved: false,
@@ -567,6 +582,53 @@ export async function handleApi(ctx: ApiContext, method: string, path: string, b
     };
   }
   if (p.startsWith("/strategies/")) throw new LocalApiError(404, "strategy not found");
+
+  if (p === "/learning" || p.startsWith("/learning/")) {
+    const now = Date.now();
+    const learning = ensureLearning(s, now);
+    if (p === "/learning" && m === "PATCH") {
+      learning.enabled = Boolean((body as Any)?.enabled);
+      s.log.unshift({ id: s.nextId++, at: now, kind: "learning", text: `self-learning ${learning.enabled ? "enabled" : "disabled"}` });
+      save();
+    } else if (p === "/learning/evaluate" && m === "POST") {
+      const entry = evaluate(s, now, { force: true });
+      if (entry) s.log.unshift({ id: s.nextId++, at: now, kind: "learning", text: `strategy ${entry.kind}: ${entry.notes.join("; ")}` });
+      save();
+    } else if (p.startsWith("/learning/revert/") && m === "POST") {
+      const id = Number(p.split("/").pop());
+      if (!revert(s, id, now)) throw new LocalApiError(404, "no such learning change");
+      s.log.unshift({ id: s.nextId++, at: now, kind: "learning", text: `owner reverted learning change #${id}` });
+      save();
+    } else if (p !== "/learning" || m !== "GET") {
+      throw new LocalApiError(405, "method not allowed");
+    }
+    const live = sanitize(liveParams(s));
+    return {
+      enabled: learning.enabled,
+      generation: learning.generation,
+      last_evaluated_at: iso(learning.lastEvaluatedAt),
+      next_evaluation_at: iso(learning.lastEvaluatedAt + EVALUATE_EVERY_MS),
+      rules: {
+        window_days: WINDOW_MS / 86400e3,
+        min_trades: MIN_TRADES,
+        min_age_days: MIN_AGE_MS / 86400e3,
+        min_lead: MIN_LEAD,
+        fixed: "risk per trade, exposure, daily loss limit, minimum liquidity, safety >= 55, confidence >= 0.6, paper only",
+      },
+      live,
+      variants: learning.variants.map((v: Any) => ({
+        id: v.id,
+        name: v.name,
+        origin: v.origin,
+        created_at: iso(v.createdAt),
+        params: v.params,
+        open_positions: v.book.positions.filter((x: Any) => x.status === "open").length,
+        stats: bookStats(v.book, now),
+      })),
+      factors: factorStats(s, now),
+      history: learning.history.map((h: Any) => ({ ...h, at: iso(h.at) })),
+    };
+  }
 
   if (p === "/logs") {
     const rows = (s.log as Any[]).map((e, i) => ({

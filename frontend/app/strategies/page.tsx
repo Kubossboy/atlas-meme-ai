@@ -3,7 +3,9 @@
 import { FlaskConical } from "lucide-react";
 import { useState } from "react";
 
+import { SelfLearning } from "@/components/atlas/learning";
 import { EmptyState, Loaded, Notice, PageHeader, Section, Status } from "@/components/atlas/ui";
+import { staticMode } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { time } from "@/lib/format";
 import { mutate, useApi } from "@/lib/use-api";
@@ -93,6 +95,7 @@ export default function StrategiesPage() {
           }
         </Loaded>
       </Section>
+      {staticMode ? <SelfLearning /> : null}
     </>
   );
 }

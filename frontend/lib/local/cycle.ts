@@ -4,6 +4,7 @@
 
 import { fetchMarket } from "./data.js";
 import { runCycle } from "./engine.js";
+import { learningStep } from "./learning.js";
 import { pollWallets, smartMoney } from "./wallets.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -43,7 +44,13 @@ export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
     Object.entries(market.providers as unknown as Record<string, string>).map(([id, value]) => [id, { status: value, checkedAt }]),
   );
   s.providers.helius = { status: walletError ? `unavailable: ${walletError}` : (tracking.status ?? "not checked yet"), checkedAt };
-  runCycle(s, { ...market, smartMoney: smart }, Date.now());
+  const snapshot = { ...market, smartMoney: smart };
+  runCycle(s, snapshot, Date.now());
+  // Shadow strategies trade the same snapshot; once a day the best one may tune the live strategy.
+  const learned = learningStep(s, snapshot, Date.now());
+  if (learned) {
+    s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "learning", text: `strategy ${learned.kind}: ${learned.notes.join("; ")}` });
+  }
 }
 
 /** Forget wallet poll times so the next pass polls every wallet. */

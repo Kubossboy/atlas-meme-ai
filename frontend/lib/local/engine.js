@@ -150,7 +150,17 @@ export function activityScore(volume24h, liquidityUsd) {
   return Math.round(clamp(30 + 20 * Math.log2(1 + turnover), 0, 95) * 100) / 100;
 }
 
-export function scoreToken(token, regime, authorities = {}, smart = undefined) {
+export const DEFAULT_BUY_SCORE = 70;
+
+/**
+ * `strategy` = { weights, buyScore } overrides the default weights and BUY
+ * score (the self-learning loop tunes them). The other BUY conditions
+ * (confidence >= 0.6, 3+ factors, safety >= 55, tradeable regime, anti-FOMO)
+ * never change.
+ */
+export function scoreToken(token, regime, authorities = {}, smart = undefined, strategy = undefined) {
+  const weights = strategy?.weights ?? WEIGHTS;
+  const buyScore = strategy?.buyScore ?? DEFAULT_BUY_SCORE;
   const risk = assessToken({
     mintAuthorityActive: authorities.mintAuthorityActive,
     freezeAuthorityActive: authorities.freezeAuthorityActive,
@@ -171,7 +181,7 @@ export function scoreToken(token, regime, authorities = {}, smart = undefined) {
   let weightSum = 0;
   let used = 0;
   const breakdown = [];
-  for (const [name, weight] of Object.entries(WEIGHTS)) {
+  for (const [name, weight] of Object.entries(weights)) {
     const value = factors[name];
     breakdown.push({ factor: name, weight, score: value, used: value != null });
     if (value == null) continue;
@@ -190,7 +200,7 @@ export function scoreToken(token, regime, authorities = {}, smart = undefined) {
     action = "AVOID";
     reasons.push("safety below 40");
   } else if (used < 3 || confidence < 0.6) reasons.push("fewer than 3 factors or confidence below 0.6");
-  else if (score >= 70 && risk.safety >= 55) {
+  else if (score >= buyScore && risk.safety >= 55) {
     action = "BUY";
     reasons.push("score, safety, and factors cleared the buy rule");
     if (smart?.buyers) reasons.push(`${smart.buyers} watched wallet(s) bought recently`);
@@ -496,6 +506,8 @@ function openPosition(state, signal, quote, now) {
     closedAt: null,
     exitReason: null,
     score: signal.score,
+    entryCost: usd(fill.notional + fill.fee),
+    entryFactors: Object.fromEntries((signal.factors ?? []).filter((f) => f.used).map((f) => [f.factor, f.score])),
   };
   order.positionId = p.id;
   state.cash = usd(state.cash - fill.notional - fill.fee);
@@ -517,6 +529,52 @@ function openPosition(state, signal, quote, now) {
   });
   logEvent(state, now, "entry", `bought ${p.symbol ?? p.mint.slice(0, 4)} for ${fill.notional.toFixed(2)} USD (score ${signal.score})`);
   return { action: "opened", positionId: p.id };
+}
+
+/** Mark open positions and run their exits. `quoteOf(mint)` gives the latest quote. */
+export function runExits(state, quoteOf, now) {
+  const c = state.config;
+  const exits = [];
+  for (const p of state.positions.filter((x) => x.status === "open")) {
+    const quote = quoteOf(p.mint);
+    const problem = quoteProblem(quote, c);
+    if (problem) {
+      riskEvent(state, now, "exit_deferred", `cannot evaluate exits: ${problem}`, p.mint);
+      exits.push({ id: p.id, action: "deferred", reason: problem });
+      continue;
+    }
+    p.lastPrice = quote.priceUsd;
+    p.lastMarkedAt = now;
+    p.highWater = Math.max(p.highWater ?? 0, quote.priceUsd);
+    const decision = evaluateExit(p, quote.priceUsd, now, c);
+    if (!decision) continue;
+    const qty = decision.fraction < 1 ? qtyFloor(p.quantity * decision.fraction) : p.quantity;
+    const fill = simulateSell(qty, quote, c);
+    if (fill.status === "rejected") {
+      logEvent(state, now, "risk", `${decision.reason} sell rejected: ${fill.reason}`);
+      riskEvent(state, now, "exit_failed", `${decision.reason} sell rejected: ${fill.reason}`, p.mint);
+      exits.push({ id: p.id, action: "rejected", reason: fill.reason });
+      continue;
+    }
+    applySell(state, p, fill, decision.reason, now, quote);
+    exits.push({ id: p.id, action: decision.reason });
+  }
+  return exits;
+}
+
+/** Open paper positions for the BUY signals that pass every limit. */
+export function runEntries(state, signals, quoteOf, now) {
+  const entries = [];
+  for (const s of signals.filter((x) => x.action === "BUY")) {
+    entries.push({ mint: s.mint, ...openPosition(state, s, quoteOf(s.mint), now) });
+  }
+  // entry keys older than an hour can no longer block anything
+  const bucketMs = state.config.entryCooldownMinutes * 60e3;
+  const oldest = Math.floor((now - 3600e3) / bucketMs);
+  for (const key of Object.keys(state.handled)) {
+    if (Number(key.split(":")[1]) < oldest) delete state.handled[key];
+  }
+  return entries;
 }
 
 /**
@@ -542,39 +600,13 @@ export function runCycle(state, market, now) {
     ageSeconds: t?.observedAt != null ? Math.max(0, (now - t.observedAt) / 1000) : null,
   });
 
-  const exits = [];
-  if (state.status !== "stopped") {
-    for (const p of state.positions.filter((x) => x.status === "open")) {
-      const quote = quoteFor(byMint.get(p.mint));
-      const problem = quoteProblem(quote, c);
-      if (problem) {
-        riskEvent(state, now, "exit_deferred", `cannot evaluate exits: ${problem}`, p.mint);
-        exits.push({ id: p.id, action: "deferred", reason: problem });
-        continue;
-      }
-      p.lastPrice = quote.priceUsd;
-      p.lastMarkedAt = now;
-      p.highWater = Math.max(p.highWater ?? 0, quote.priceUsd);
-      const decision = evaluateExit(p, quote.priceUsd, now, c);
-      if (!decision) continue;
-      const qty = decision.fraction < 1 ? qtyFloor(p.quantity * decision.fraction) : p.quantity;
-      const fill = simulateSell(qty, quote, c);
-      if (fill.status === "rejected") {
-        logEvent(state, now, "risk", `${decision.reason} sell rejected: ${fill.reason}`);
-        riskEvent(state, now, "exit_failed", `${decision.reason} sell rejected: ${fill.reason}`, p.mint);
-        exits.push({ id: p.id, action: "rejected", reason: fill.reason });
-        continue;
-      }
-      applySell(state, p, fill, decision.reason, now, quote);
-      exits.push({ id: p.id, action: decision.reason });
-    }
-  }
+  const exits = state.status !== "stopped" ? runExits(state, (mint) => quoteFor(byMint.get(mint)), now) : [];
 
   const tradeable = market.tokens.filter((t) => (t.liquidityUsd ?? 0) >= 10000).length;
   const regime = marketRegime(state.solPrices.map((x) => x.price), tradeable);
   const signals = market.tokens
     .filter((t) => t.mint !== SOL_MINT)
-    .map((t) => scoreToken(t, regime, state.authorities[t.mint], market.smartMoney?.[t.mint]))
+    .map((t) => scoreToken(t, regime, state.authorities[t.mint], market.smartMoney?.[t.mint], state.strategy))
     .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
   state.lastSignals = signals.slice(0, 60).map((x) => ({ ...x, at: now }));
   state.lastRegime = { ...regime, at: now, tradeableTokenCount: tradeable };
@@ -590,9 +622,7 @@ export function runCycle(state, market, now) {
     riskEvent(state, now, "daily_loss_limit", "daily loss limit reached; new entries disabled until the next UTC day", null);
   }
   if (state.status === "running" && state.strategyEnabled !== false && !lossLimit) {
-    for (const s of signals.filter((x) => x.action === "BUY")) {
-      entries.push({ mint: s.mint, ...openPosition(state, s, quoteFor(byMint.get(s.mint)), now) });
-    }
+    entries.push(...runEntries(state, signals, (mint) => quoteFor(byMint.get(mint)), now));
   }
   const book = portfolio(state);
   state.equityHistory.push({

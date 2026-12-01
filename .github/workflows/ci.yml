@@ -75,7 +75,7 @@ jobs:
         working-directory: frontend
         run: npm run lint
       - name: Browser engine tests
-        run: node --test frontend/lib/local/engine.test.mjs frontend/lib/local/wallets.test.mjs
+        run: node --test frontend/lib/local/engine.test.mjs frontend/lib/local/wallets.test.mjs frontend/lib/local/learning.test.mjs
       - name: Build
         working-directory: frontend
         run: npm run build
