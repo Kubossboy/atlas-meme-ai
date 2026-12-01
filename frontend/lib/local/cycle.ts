@@ -38,7 +38,7 @@ export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
     .slice(0, 15)
     .map(([mint]) => mint);
   const open = (s.positions as Any[]).filter((p) => p.status === "open").map((p) => p.mint);
-  const market = await fetchMarket([...open, ...smartMints], s.authorities);
+  const market = await fetchMarket([...open, ...smartMints], s.authorities, 20, (s.marketCache ??= {}));
   const checkedAt = Date.now();
   s.providers = Object.fromEntries(
     Object.entries(market.providers as unknown as Record<string, string>).map(([id, value]) => [id, { status: value, checkedAt }]),
