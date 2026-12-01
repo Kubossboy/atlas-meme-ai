@@ -69,7 +69,7 @@ def test_gateway_refuses_orders():
     assert status["mode"] == "paper"
     assert status["live_submission"] == "disabled"
     assert status["signing"] == "disabled"
-    assert status["paper_ledger"] == "not_implemented"
+    assert status["paper_ledger"] == "active"
 
 
 @pytest.mark.asyncio
@@ -100,7 +100,7 @@ async def test_health_reports_database_and_redis(client):
     assert body["execution_mode"] == "paper"
     assert body["paper_only"] is True
     assert body["live_trading_enabled"] is False
-    assert body["phase"] == 3
+    assert body["phase"] == 4
     assert body["checks"]["database"]["status"] == "ok"
     assert body["checks"]["redis"]["status"] == "ok"
     assert body["checks"]["worker"]["status"] == "ok"
@@ -209,7 +209,7 @@ async def test_auth_and_api_skeleton(client):
     assert "needs credentials" in by_provider["birdeye"]["detail"]
     assert "needs credentials" in by_provider["x"]["detail"]
     assert by_provider["dexscreener"]["status"] == "unavailable"
-    assert payload["bot"]["engines"] == "unavailable"
+    assert payload["bot"]["engines"] == "marking only; no paper orders"
     assert payload["retention"]["status"] == "unavailable"
 
     tokens = await client.get("/api/v1/tokens")
@@ -246,7 +246,7 @@ async def test_auth_and_api_skeleton(client):
     started = await client.post("/api/v1/system/start", headers=headers)
     assert started.status_code == 200
     assert started.json()["state"] == "running"
-    assert started.json()["engines"] == "unavailable"
+    assert started.json()["engines"] == "paper entries and exits"
     stopped = await client.post("/api/v1/system/stop", headers=headers)
     assert stopped.json()["state"] == "stopped"
 
@@ -276,6 +276,6 @@ def test_alembic_revision_is_applied():
     inspector = inspect(engine)
     with engine.connect() as connection:
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-    assert version == "0002_domain"
+    assert version == "0003_paper_ledger"
     assert SPEC_TABLES <= set(inspector.get_table_names())
     assert inspector.has_table("audit_events")

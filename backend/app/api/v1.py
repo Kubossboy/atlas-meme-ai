@@ -1,6 +1,8 @@
+from decimal import Decimal
+
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +26,9 @@ from app.health import build_health
 from app.logging_setup import get_logger
 from app.models import (
     AuditEvent,
+    PaperLedgerEntry,
+    PaperOrder,
+    RiskEvent,
     PaperPosition,
     PaperTrade,
     PortfolioSnapshot,
@@ -47,7 +52,12 @@ from app.modules import MODULES
 from app.providers.keyed import NEEDS_CREDENTIALS
 from app.providers.registry import ADAPTERS, get_adapter
 from app.retention import status as retention_status
-from app.safety import LiveTradingDisabled
+from app.paper.config import SETTINGS_KEY as PAPER_SETTINGS_KEY
+from app.paper.config import PaperConfig
+from app.paper.config import load_config as load_paper_config
+from app.paper.engine import current_config
+from app.paper.ledger import portfolio as paper_portfolio
+from app.safety import LiveTradingDisabled, contains_secret_material
 
 router = APIRouter(prefix="/api/v1")
 log = get_logger("atlas.api")
@@ -232,13 +242,20 @@ async def bot_state(session: AsyncSession) -> str:
     return str(state)
 
 
+BOT_ENGINES = {
+    "running": "paper entries and exits",
+    "paused": "exits only; no new entries",
+    "stopped": "marking only; no paper orders",
+}
+
+
 def bot_payload(state: str) -> dict:
     return {
         "state": state,
-        "engines": "unavailable",
+        "engines": BOT_ENGINES.get(state, BOT_ENGINES["stopped"]),
         "detail": (
-            "Control flag only. Collectors and the intelligence job run on the worker. "
-            "Paper execution is not implemented."
+            "Collectors and the intelligence job run on the worker. The paper cycle runs "
+            "every 60 seconds and reads this flag. Fills are simulated; nothing is signed."
         ),
     }
 
@@ -271,6 +288,8 @@ async def system_status(request: Request) -> dict:
         signals = await count_rows(session, TradingSignal)
         wallets = await count_rows(session, WalletPerformance)
         posts = await count_rows(session, SocialPost)
+        orders = await count_rows(session, PaperOrder)
+        snapshots_count = await count_rows(session, PortfolioSnapshot)
         authorities = await session.scalar(
             select(func.count()).select_from(MarketEvent).where(MarketEvent.event_type == "mint_authorities")
         )
@@ -288,6 +307,9 @@ async def system_status(request: Request) -> dict:
     if signals:
         overrides["ai_decision"] = f"{signals} scored signals"
         overrides["risk_management"] = f"{signals} signals include a safety breakdown"
+    if snapshots_count:
+        overrides["paper_execution"] = f"paper ledger active; {orders} simulated orders"
+        overrides["portfolio_analytics"] = f"{snapshots_count} portfolio snapshots"
     for item in module_rows:
         if item["id"] in overrides:
             item["status"] = "live"
@@ -349,20 +371,40 @@ async def system_stop(request: Request) -> dict:
     return await set_bot(request, "stopped")
 
 
+def _money(value) -> str | None:
+    return None if value is None else str(value)
+
+
+async def ledger_started(session: AsyncSession) -> bool:
+    return await session.scalar(select(PaperLedgerEntry.id).limit(1)) is not None
+
+
 @router.get("/portfolio")
 async def portfolio(request: Request) -> dict:
     require_user(request, get_settings())
     async with request.app.state.session_factory() as session:
-        positions = await count_rows(session, PaperPosition)
+        if not await ledger_started(session):
+            return {
+                "status": "unavailable",
+                "detail": "paper ledger has no starting deposit yet; the worker writes it on its first cycle",
+                "cash": None,
+                "equity": None,
+                "open_positions": 0,
+                "snapshots": await count_rows(session, PortfolioSnapshot),
+            }
+        state = await session.run_sync(lambda sync: paper_portfolio(sync))
         snapshots = await count_rows(session, PortfolioSnapshot)
-    return {
-        "status": "unavailable",
-        "detail": UNAVAILABLE,
-        "cash": None,
-        "equity": None,
-        "open_positions": positions,
-        "snapshots": snapshots,
-    }
+        config = await session.run_sync(lambda sync: current_config(sync))
+    body = state.public()
+    body.update(
+        {
+            "status": "ok",
+            "detail": "paper ledger; positions marked at the latest stored observation",
+            "snapshots": snapshots,
+            "limits": config.public(),
+        }
+    )
+    return body
 
 
 @router.get("/portfolio/history")
@@ -372,7 +414,38 @@ async def portfolio_history(
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict:
     require_user(request, get_settings())
-    return await empty_page(request, PortfolioSnapshot, page, page_size)
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, PortfolioSnapshot)
+        rows = (
+            await session.scalars(
+                select(PortfolioSnapshot)
+                .order_by(PortfolioSnapshot.captured_at.desc(), PortfolioSnapshot.id.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).all()
+    return {
+        "items": [
+            {
+                "captured_at": row.captured_at.isoformat() if row.captured_at else None,
+                "cash": _money(row.cash),
+                "equity": _money(row.equity),
+                "positions_value": _money(row.positions_value),
+                "realized_pnl": _money(row.realized_pnl),
+                "unrealized_pnl": _money(row.unrealized_pnl),
+                "fees": _money(row.fees),
+                "daily_pnl": _money(row.daily_pnl),
+                "drawdown_pct": _money(row.drawdown_pct),
+                "open_positions": row.open_positions,
+            }
+            for row in rows
+        ],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if rows else "unavailable",
+        "detail": "portfolio snapshots" if rows else "no portfolio snapshot yet",
+    }
 
 
 @router.get("/tokens")
@@ -653,6 +726,13 @@ async def signals(
     }
 
 
+async def _mints(session: AsyncSession, token_ids: set[int]) -> dict[int, Token]:
+    if not token_ids:
+        return {}
+    rows = (await session.scalars(select(Token).where(Token.id.in_(token_ids)))).all()
+    return {row.id: row for row in rows}
+
+
 @router.get("/trades")
 async def trades(
     request: Request,
@@ -660,17 +740,249 @@ async def trades(
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict:
     require_user(request, get_settings())
-    return await empty_page(request, PaperTrade, page, page_size)
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, PaperTrade)
+        rows = (
+            await session.execute(
+                select(PaperTrade, PaperOrder)
+                .join(PaperOrder, PaperOrder.id == PaperTrade.order_id)
+                .order_by(PaperTrade.id.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).all()
+        tokens = await _mints(session, {order.token_id for _trade, order in rows})
+    items = []
+    for trade, order in rows:
+        token = tokens.get(order.token_id)
+        items.append(
+            {
+                "id": trade.id,
+                "order_id": order.id,
+                "position_id": trade.position_id,
+                "mint": token.mint if token else None,
+                "symbol": token.symbol if token else None,
+                "side": trade.side,
+                "reason": order.reason,
+                "price": _money(trade.price),
+                "quantity": _money(trade.quantity),
+                "notional_usd": _money(trade.notional_usd),
+                "fee_usd": _money(trade.fee),
+                "fee_breakdown": trade.fee_breakdown,
+                "slippage_usd": _money(trade.slippage_usd),
+                "realized_pnl_usd": _money(trade.realized_pnl_usd),
+                "executed_at": trade.executed_at.isoformat() if trade.executed_at else None,
+            }
+        )
+    return {
+        "items": items,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if items else "unavailable",
+        "detail": "simulated paper fills" if items else "no paper trade yet",
+    }
 
 
 @router.get("/positions")
 async def positions(
     request: Request,
+    status: str = Query(default="open", pattern="^(open|closed|all)$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
 ) -> dict:
     require_user(request, get_settings())
-    return await empty_page(request, PaperPosition, page, page_size)
+    async with request.app.state.session_factory() as session:
+        query = select(PaperPosition)
+        count = select(func.count()).select_from(PaperPosition)
+        if status != "all":
+            query = query.where(PaperPosition.status == status)
+            count = count.where(PaperPosition.status == status)
+        total = int(await session.scalar(count) or 0)
+        rows = (
+            await session.scalars(
+                query.order_by(PaperPosition.id.desc()).offset((page - 1) * page_size).limit(page_size)
+            )
+        ).all()
+        tokens = await _mints(session, {row.token_id for row in rows})
+    items = []
+    for row in rows:
+        token = tokens.get(row.token_id)
+        mark = row.last_price if row.last_price is not None else row.entry_price
+        value = row.quantity * mark if mark is not None else None
+        items.append(
+            {
+                "id": row.id,
+                "mint": token.mint if token else None,
+                "symbol": token.symbol if token else None,
+                "status": row.status,
+                "quantity": _money(row.quantity),
+                "initial_quantity": _money(row.initial_quantity),
+                "entry_price": _money(row.entry_price),
+                "last_price": _money(row.last_price),
+                "last_marked_at": row.last_marked_at.isoformat() if row.last_marked_at else None,
+                "market_value_usd": _money(value),
+                "cost_basis_usd": _money(row.cost_basis_usd),
+                "unrealized_pnl_usd": _money(value - row.cost_basis_usd) if value is not None and row.status == "open" else None,
+                "realized_pnl_usd": _money(row.realized_pnl_usd),
+                "fees_usd": _money(row.fees_usd),
+                "slippage_usd": _money(row.slippage_usd),
+                "stop_price": _money(row.stop_price),
+                "partial_take_profit_price": _money(row.partial_take_profit_price),
+                "take_profit_price": _money(row.take_profit_price),
+                "trailing_stop_pct": _money(row.trailing_stop_pct),
+                "high_water_price": _money(row.high_water_price),
+                "partial_taken": row.partial_taken,
+                "exit_reason": row.exit_reason,
+                "signal_id": row.signal_id,
+                "opened_at": row.opened_at.isoformat() if row.opened_at else None,
+                "closed_at": row.closed_at.isoformat() if row.closed_at else None,
+            }
+        )
+    return {
+        "items": items,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if items else "unavailable",
+        "detail": f"{status} paper positions" if items else f"no {status} paper position",
+    }
+
+
+@router.get("/paper/orders")
+async def paper_orders(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, PaperOrder)
+        rows = (
+            await session.scalars(
+                select(PaperOrder).order_by(PaperOrder.id.desc()).offset((page - 1) * page_size).limit(page_size)
+            )
+        ).all()
+        tokens = await _mints(session, {row.token_id for row in rows})
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "mint": tokens[row.token_id].mint if row.token_id in tokens else None,
+                "symbol": tokens[row.token_id].symbol if row.token_id in tokens else None,
+                "side": row.side,
+                "reason": row.reason,
+                "status": row.status,
+                "signal_id": row.signal_id,
+                "position_id": row.position_id,
+                "requested_notional_usd": _money(row.requested_notional_usd),
+                "quantity": _money(row.quantity),
+                "filled_quantity": _money(row.filled_quantity),
+                "average_price": _money(row.average_price),
+                "quote_price": _money(row.quote_price),
+                "quote_age_seconds": _money(row.quote_age_seconds),
+                "failure_reason": row.failure_reason,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if rows else "unavailable",
+        "detail": "simulated paper orders" if rows else "no paper order yet",
+    }
+
+
+@router.get("/risk/events")
+async def risk_events(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    require_user(request, get_settings())
+    async with request.app.state.session_factory() as session:
+        total = await count_rows(session, RiskEvent)
+        rows = (
+            await session.scalars(
+                select(RiskEvent).order_by(RiskEvent.id.desc()).offset((page - 1) * page_size).limit(page_size)
+            )
+        ).all()
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "kind": row.kind,
+                "reason": row.reason,
+                "signal_id": row.signal_id,
+                "token_id": row.token_id,
+                "detail": row.detail,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "status": "ok" if rows else "unavailable",
+        "detail": "risk decisions" if rows else "no risk event yet",
+    }
+
+
+@router.get("/paper/settings")
+async def get_paper_settings(request: Request) -> dict:
+    require_user(request, get_settings())
+    async with request.app.state.session_factory() as session:
+        config = await session.run_sync(lambda sync: current_config(sync))
+    return {"settings": config.public(), "defaults": PaperConfig().public()}
+
+
+@router.put("/paper/settings")
+async def put_paper_settings(request: Request) -> dict:
+    settings = get_settings()
+    actor = require_user(request, settings)
+    enforce_origin(request)
+    require_csrf(request)
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="body must be JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="body must be an object")
+    if contains_secret_material(body):
+        raise HTTPException(status_code=400, detail="secret material is refused")
+    async with request.app.state.session_factory() as session:
+        row = await session.scalar(select(UserSetting).where(UserSetting.key == PAPER_SETTINGS_KEY))
+        merged = dict(row.value) if row is not None and isinstance(row.value, dict) else {}
+        merged.update(body)
+        if "starting_capital_usd" in body and await ledger_started(session):
+            current = load_paper_config(row.value if row is not None else None).starting_capital_usd
+            try:
+                changed = Decimal(str(body["starting_capital_usd"])) != current
+            except Exception:
+                changed = True
+            if changed:
+                raise HTTPException(
+                    status_code=409,
+                    detail="starting capital is fixed once the ledger has its deposit; the book is never reset",
+                )
+        try:
+            config = PaperConfig(**merged)
+        except ValidationError as exc:
+            errors = [
+                {"field": ".".join(str(part) for part in error["loc"]), "message": error["msg"]}
+                for error in exc.errors()
+            ]
+            raise HTTPException(status_code=422, detail=errors) from exc
+        stored_value = config.public()
+        if row is None:
+            session.add(UserSetting(key=PAPER_SETTINGS_KEY, value=stored_value))
+        else:
+            row.value = stored_value
+            flag_modified(row, "value")
+        await write_audit(session, "paper_settings", actor, True, {"changed": sorted(body)})
+    log.info("paper_settings_updated", actor=actor, changed=sorted(body))
+    return {"settings": stored_value}
 
 
 @router.get("/analytics/performance")

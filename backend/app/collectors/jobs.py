@@ -199,3 +199,21 @@ def collect_intelligence(**http_kwargs) -> dict:
     finally:
         session.close()
 
+
+
+def run_paper_cycle() -> dict:
+    """Mark, exit, and enter paper positions. Simulated fills only."""
+    from app.paper.engine import run_cycle
+
+    session = session_factory()()
+    try:
+        result = run_cycle(session)
+        session.commit()
+        return result
+    except Exception as exc:
+        session.rollback()
+        log_collect(session, "paper", "paper cycle failed", {"error": type(exc).__name__})
+        session.commit()
+        return {"error": type(exc).__name__}
+    finally:
+        session.close()

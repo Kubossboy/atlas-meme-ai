@@ -1,10 +1,10 @@
 # ATLAS MEME AI
 
-Private Solana memecoin intelligence console. It collects market data, scores tokens from those observations, and does not simulate fills yet. Trading is **paper only**. There is no wallet signer.
+Private Solana memecoin intelligence console. It collects market data, scores tokens from those observations, and simulates paper trades from the resulting signals. Trading is **paper only**. There is no wallet signer.
 
 The product spec is [`docs/MASTER_SPEC.md`](docs/MASTER_SPEC.md). What is already built is [`docs/PROGRESS.md`](docs/PROGRESS.md). People and agents continuing the work should read [`AGENTS.md`](AGENTS.md) or [`CLAUDE.md`](CLAUDE.md) first.
 
-**Current phase: 3 complete. Next work is Phase 4 (paper fills), not live trading.**
+**Current phase: 4 complete. Next work is Phase 5 (dashboard), not live trading.**
 
 ## Quick start
 
@@ -85,7 +85,9 @@ Phase 1: auth, schema, health, paper gate, module stubs, Compose, CI.
 Phase 2: live DexScreener, Jupiter, and public RPC collection; Helius `getHealth` when a key is set; Birdeye and X when their keys are set.  
 Phase 3: wallet performance, token risk, market regime, social-call extraction from real posts, and explainable signal scores. The dashboard shows them. Signals are not orders.
 
-Not built yet: the paper ledger and the full dashboard page set. Those are Phases 4 and 5 in the spec.
+Phase 4: a $500 paper ledger with simulated fills (price impact, slippage, fees, partial and failed fills), risk-based sizing and limits, stop loss, take profit, trailing stop, and restart-safe idempotency. Start it with `POST /api/v1/system/start`; tune it with `PUT /api/v1/paper/settings`.
+
+Not built yet: the full dashboard page set (Phase 5).
 
 ## Deploy
 

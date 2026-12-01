@@ -6,7 +6,7 @@ Read this file, `CLAUDE.md`, `docs/PROGRESS.md`, and `docs/MASTER_SPEC.md` befor
 
 ATLAS MEME AI is a private Solana memecoin intelligence console with autonomous **paper** trading. It collects market data, scores tokens from stored observations, and later phases will simulate trades. It must never sign or submit a real Solana transaction, and it must never ask for or store a wallet private key or seed phrase.
 
-Current status: **Phase 3 scoring is in place. Phase 4 paper fills have not started.**
+Current status: **Phase 4 paper trading is in place. Phase 5 dashboard is next.**
 
 ## Safety rules
 
@@ -25,20 +25,21 @@ frontend/                 Next.js 16 dashboard (port 43123)
 backend/app/api/          FastAPI routes. Public /health. Versioned /api/v1
 backend/app/auth.py       Single-user session cookie, scrypt check, CSRF
 backend/app/safety.py     Paper-only and secret-material guards
-backend/app/execution/    Paper gate. Refuses orders. No ledger yet.
+backend/app/execution/    Paper gate. Refuses live orders. No signer.
+backend/app/paper/        Ledger, execution simulator, risk limits, exits, cycle
 backend/app/intelligence/  Wallet, risk, regime, social extraction, and signal scores
 backend/app/modules/      Eleven spec modules. Paper execution and portfolio stay unavailable.
 backend/app/providers/    Adapter HTTP client plus one module per provider
 backend/app/collectors/   Celery jobs that persist observations
 backend/app/workers/      Celery app and heartbeat
-backend/alembic/          Migrations 0001_initial and 0002_domain
+backend/alembic/          Migrations 0001_initial, 0002_domain, 0003_paper_ledger
 ```
 
 The API and worker use the host network so they can reach Postgres and Redis on `127.0.0.1` and the public internet. The Docker bridge in the original build environment had no outbound route. Postgres is published on `5432`, Redis on `6379`.
 
 ### Eleven modules (`backend/app/modules/catalog.py`)
 
-| id | Spec name | Status after Phase 3 |
+| id | Spec name | Status after Phase 4 |
 | --- | --- | --- |
 | data_collection | Data Collection Engine | live once snapshots exist |
 | token_discovery | Token Discovery Engine | live once snapshots exist |
@@ -46,9 +47,9 @@ The API and worker use the host network so they can reach Postgres and Redis on 
 | social_intelligence | X / Social Intelligence | live once posts are stored; otherwise needs `X_BEARER_TOKEN` |
 | onchain_analytics | On-chain Analytics | live once a public-RPC mint check is stored |
 | ai_decision | AI Decision Engine | live once a signal is stored |
-| risk_management | Risk Management Engine | safety breakdown stored with each signal; no order veto yet |
-| paper_execution | Paper Trading Execution Engine | gate only; ledger unavailable |
-| portfolio_analytics | Portfolio and Performance Analytics | unavailable |
+| risk_management | Risk Management Engine | safety breakdown per signal; entry limits and exits in `app/paper` |
+| paper_execution | Paper Trading Execution Engine | live once a portfolio snapshot exists |
+| portfolio_analytics | Portfolio and Performance Analytics | live once a portfolio snapshot exists |
 | web_dashboard | Web Dashboard | operations page shows regime, signals, wallets, and tokens |
 | monitoring | Monitoring and Administration | health, logs, provider status |
 
@@ -67,7 +68,9 @@ Shared HTTP rules are in `providers/http.py`: timeout, retries, exponential back
 
 Collectors in `collectors/jobs.py` run from Celery beat: DexScreener and Jupiter every 90s, Solana RPC every 120s, keyed providers and the intelligence job every 300s. The intelligence job uses public RPC, not Helius credits. Rows go through `collectors/store.py` into the section 13 tables. Duplicate snapshots for the same provider, source id, and token inside 45 seconds are skipped. Identical signal scores inside 20 minutes are not written again.
 
-Scoring lives in `backend/app/intelligence/`. Wallet realized PnL uses only rows with `attribution_status=swap` and an explicit `realized_pnl_usd`. Uncertain rows are counted and excluded. Classifications are the neutral labels from spec section 5. A ticker without a contract address does not become a social call. A missing factor is omitted and the remaining weights are renormalized. The market regime can return `NO TRADE`, which blocks `BUY`. The strategy row `multi-signal` stays disabled. No paper order, position, or trade is written.
+Scoring lives in `backend/app/intelligence/`. Wallet realized PnL uses only rows with `attribution_status=swap` and an explicit `realized_pnl_usd`. Uncertain rows are counted and excluded. Classifications are the neutral labels from spec section 5. A ticker without a contract address does not become a social call. A missing factor is omitted and the remaining weights are renormalized. The market regime can return `NO TRADE`, which blocks `BUY`. The strategy row `multi-signal` stays disabled. Scoring itself writes no paper order.
+
+Paper trading lives in `backend/app/paper/` and runs as Celery task `atlas.paper.cycle` every 60 seconds under a Postgres advisory lock. Cash is the sum of `paper_ledger_entries`; the $500 deposit is written once with key `initial_deposit` and must never be rewritten or reset. Round USD amounts and quantities to 12 decimals and prices to 18 where they are created (`usd()` and `px()` in `simulator.py`) so stored rows reconcile exactly. Entry orders use key `entry:signal:{id}`; a partial unique index allows one open position per token. Bot `running` enters and exits, `paused` exits only, `stopped` only marks. Settings are `user_settings` key `paper_trading`, validated by `PaperConfig`.
 
 ## Conventions
 
@@ -125,7 +128,7 @@ Follow `docs/MASTER_SPEC.md` section 19. Do one phase at a time. After each phas
 
 Spec sections 5, 6, 7, 8, and 9. Signals are stored and explained. They are not executed.
 
-### Phase 4 — Paper trading (next)
+### Phase 4 — Paper trading (done)
 
 Spec section 10. Still no live signing.
 
@@ -134,13 +137,13 @@ Spec section 10. Still no live signing.
 - Restart must not duplicate positions or reset the book.
 - `paper_execution` stays incapable of submitting a chain transaction.
 
-### Phase 5 — Dashboard
+### Phase 5 — Dashboard (next)
 
-Spec section 12. Every control must call the API. Build the listed pages only against real endpoints. Empty states stay empty.
+Spec section 12. Every control must call the API. Build the listed pages only against real endpoints. Empty states stay empty. The portfolio, positions, trades, orders, risk events, and paper settings endpoints from Phase 4 have no UI yet; the settings form must use `PUT /api/v1/paper/settings` and show its 422 field errors.
 
 ### Phase 6 — Testing
 
-Spec section 17. Add the financial correctness tests before calling the ledger done. Do not use fabricated profitability as evidence.
+Spec section 17. Unit and financial correctness tests for the ledger exist in `tests/test_paper.py`. Still missing: WebSocket events, end-to-end browser tests, and provider-outage and database-reconnection reliability tests. Do not use fabricated profitability as evidence.
 
 ### Phase 7 — Deployment
 
