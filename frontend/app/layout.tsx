@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+
+import { Shell } from "@/components/atlas/shell";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -14,18 +16,16 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "ATLAS MEME AI",
-  description:
-    "Private paper-only console for ATLAS MEME AI. Phase 1 shows backend health and does not trade.",
+  description: "Private paper-only console for ATLAS MEME AI. It never signs or submits a real transaction.",
   robots: { index: false, follow: false },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html lang="en" className={`dark ${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
+      <body className="min-h-full bg-background">
+        <Shell>{children}</Shell>
+      </body>
     </html>
   );
 }

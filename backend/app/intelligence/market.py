@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import math
 
+MIN_TRADEABLE_LIQUIDITY_USD = 10_000
+MIN_TRADEABLE_TOKENS = 3
+
 
 def regime_from_observations(
     sol_prices: list[float],
     *,
     median_liquidity_usd: float | None,
     new_token_count: int,
+    tradeable_token_count: int | None = None,
 ) -> dict:
+    """`median_liquidity_usd` is the median over tradeable tokens when
+    `tradeable_token_count` is given (tokens with at least $10,000 liquidity).
+    Fresh launches with tiny pools no longer drag the whole market to NO TRADE;
+    they are still refused one by one by the paper engine's minimum liquidity.
+    """
     if len(sol_prices) < 2:
         return {
             "regime": "insufficient data",
@@ -19,6 +28,7 @@ def regime_from_observations(
             "sol_volatility": None,
             "median_liquidity_usd": median_liquidity_usd,
             "new_token_count": new_token_count,
+            "tradeable_token_count": tradeable_token_count,
             "reasons": ["fewer than two SOL prices are stored"],
         }
     first = sol_prices[0]
@@ -34,7 +44,14 @@ def regime_from_observations(
         vol = math.sqrt(sum((item - mean) ** 2 for item in rets) / (len(rets) - 1))
     reasons: list[str] = []
     recommendation = "TRADEABLE"
-    if median_liquidity_usd is not None and median_liquidity_usd < 10_000:
+    if tradeable_token_count is not None and tradeable_token_count < MIN_TRADEABLE_TOKENS:
+        reasons.append(
+            f"only {tradeable_token_count} collected tokens have at least "
+            f"${MIN_TRADEABLE_LIQUIDITY_USD:,} liquidity; {MIN_TRADEABLE_TOKENS} are required"
+        )
+        recommendation = "NO TRADE"
+        regime = "low-liquidity"
+    elif median_liquidity_usd is not None and median_liquidity_usd < MIN_TRADEABLE_LIQUIDITY_USD:
         reasons.append("median collected liquidity is below $10,000")
         recommendation = "NO TRADE"
         regime = "low-liquidity"
@@ -60,5 +77,6 @@ def regime_from_observations(
         "sol_volatility": round(vol, 4) if vol is not None else None,
         "median_liquidity_usd": median_liquidity_usd,
         "new_token_count": new_token_count,
+        "tradeable_token_count": tradeable_token_count,
         "reasons": reasons,
     }

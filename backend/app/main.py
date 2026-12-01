@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
     log.info(
         "startup",
         version=__version__,
-        phase=4,
+        phase=5,
         execution_mode="paper",
         atlas_env=settings.atlas_env,
     )
@@ -56,7 +56,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "X-CSRF-Token"],
     )
 

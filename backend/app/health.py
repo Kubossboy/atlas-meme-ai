@@ -78,7 +78,7 @@ async def build_health(
         status = "ok"
     return {
         "service": "atlas-meme-ai",
-        "phase": 4,
+        "phase": 5,
         "version": __version__,
         "execution_mode": "paper",
         "paper_only": True,

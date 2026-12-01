@@ -461,6 +461,22 @@ async def tokens(
             await session.scalars(select(TokenSnapshot).order_by(TokenSnapshot.retrieved_at.desc()).limit(400))
         ).all()
         token_rows = (await session.scalars(select(Token))).all()
+        signal_rows = (
+            await session.scalars(select(TradingSignal).order_by(TradingSignal.created_at.desc()).limit(400))
+        ).all()
+    latest_signals: dict[int, dict] = {}
+    for row in signal_rows:
+        if row.token_id in latest_signals:
+            continue
+        scores = row.scores or {}
+        safety = None if scores.get("risk_score") is None else round(100 - float(scores["risk_score"]), 2)
+        latest_signals[row.token_id] = {
+            "action": row.action,
+            "score": scores.get("score"),
+            "confidence": scores.get("confidence"),
+            "safety_score": safety,
+            "created_at": row.created_at.isoformat(),
+        }
     tokens_by_id = {row.id: row for row in token_rows}
     seen: set[int] = set()
     items = []
@@ -479,6 +495,11 @@ async def tokens(
                 "name": token.name,
                 "price_usd": payload.get("price_usd"),
                 "liquidity_usd": payload.get("liquidity_usd"),
+                "market_cap": payload.get("market_cap"),
+                "volume_h24": payload.get("volume_h24"),
+                "price_change_24h": payload.get("price_change_24h"),
+                "dex": payload.get("dex"),
+                "signal": latest_signals.get(token.id),
                 "quality": snap.quality_status,
                 "provider": snap.source_provider,
                 "source_id": snap.source_identifier,
@@ -1025,7 +1046,7 @@ async def strategies(
         "page_size": page_size,
         "total": total,
         "status": "ok" if rows else "unavailable",
-        "detail": "stored strategies stay disabled until a later phase" if rows else "no strategy stored yet",
+        "detail": "BUY signals of a disabled strategy are not traded" if rows else "no strategy stored yet",
     }
 
 

@@ -23,9 +23,38 @@ from app.providers.keyed import (
 from app.providers.solana_rpc import fetch_health, fetch_signatures
 
 
-def _watched() -> list[str]:
+def _watched(session=None) -> list[str]:
+    """Wallets from WATCHED_WALLETS plus the dashboard watchlist (user_settings)."""
     raw = get_settings().watched_wallets
-    return [item.strip() for item in raw.split(",") if item.strip()]
+    wallets = [item.strip() for item in raw.split(",") if item.strip()]
+    if session is not None:
+        from sqlalchemy import select
+
+        from app.models import UserSetting
+
+        row = session.scalar(select(UserSetting).where(UserSetting.key == "wallet_watchlist"))
+        for item in (row.value or {}).get("wallets", []) if row is not None else []:
+            if isinstance(item, str) and item not in wallets:
+                wallets.append(item)
+    return wallets
+
+
+def _x_query(session, default: str) -> str:
+    """Search monitored handles when the dashboard lists any, else the configured query."""
+    from sqlalchemy import select
+
+    from app.models import TrackedSocialAccount
+
+    handles = session.scalars(
+        select(TrackedSocialAccount.handle).where(
+            TrackedSocialAccount.platform == "x",
+            TrackedSocialAccount.category == "monitored",
+            TrackedSocialAccount.enabled.is_(True),
+        )
+    ).all()
+    if not handles:
+        return default
+    return " OR ".join(f"from:{handle}" for handle in handles[:20])
 
 
 def collect_dexscreener(**http_kwargs) -> dict:
@@ -77,13 +106,14 @@ def collect_solana(**http_kwargs) -> dict:
     try:
         health = fetch_health(settings.solana_rpc_url, **http_kwargs)
         signatures = 0
-        for address in _watched():
+        watched = _watched(session)
+        for address in watched:
             signatures += store_wallet_events(
                 session,
                 fetch_signatures(address, settings.solana_rpc_url, **http_kwargs),
             )
         detail = "rpc healthy" if health["ok"] else f"rpc result {health['result']}"
-        if not _watched():
+        if not watched:
             detail = f"{detail}; no watchlist configured"
         record_provider(session, "solana_rpc", "live" if health["ok"] else "unavailable", detail)
         log_collect(session, "solana_rpc", "solana collect", {"signatures": signatures})
@@ -111,7 +141,7 @@ def collect_helius_only(**http_kwargs) -> dict:
             session.commit()
             return {"ok": False}
         detail = "getHealth ok"
-        if _watched():
+        if _watched(session):
             detail = "getHealth ok; wallet history stays on the public RPC to avoid enhanced-transaction credits"
         record_provider(session, "helius", "live", detail)
         log_collect(session, "helius", "helius getHealth", {"ok": True})
@@ -156,7 +186,7 @@ def collect_x_only(**http_kwargs) -> dict:
             record_provider(session, "x", "unavailable", NEEDS_CREDENTIALS)
             session.commit()
             return {"detail": NEEDS_CREDENTIALS}
-        posts = fetch_x_posts(settings.x_search_query or "solana", settings.x_bearer_token, **http_kwargs)
+        posts = fetch_x_posts(_x_query(session, settings.x_search_query or "solana"), settings.x_bearer_token, **http_kwargs)
         written = store_posts(session, posts)
         record_provider(session, "x", "live", f"stored {written} posts")
         session.commit()

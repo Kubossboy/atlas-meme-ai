@@ -36,11 +36,13 @@ from app.models import (
     PaperOrder,
     PaperPosition,
     RiskEvent,
+    StrategyVersion,
     TradingSignal,
+    TradingStrategy,
     UserSetting,
 )
 from app.paper.config import SETTINGS_KEY, PaperConfig, load_config
-from app.paper.exits import evaluate_exit, levels_for_entry
+from app.paper.exits import ExitDecision, evaluate_exit, levels_for_entry
 from app.paper.ledger import (
     apply_buy,
     apply_sell,
@@ -172,6 +174,17 @@ def manage_position(session: Session, position: PaperPosition, config: PaperConf
     if decision is None:
         return {"position_id": position.id, "action": "hold"}
 
+    return execute_exit(session, position, quote, decision, config, now)
+
+
+def execute_exit(
+    session: Session,
+    position: PaperPosition,
+    quote,
+    decision: ExitDecision,
+    config: PaperConfig,
+    now: datetime,
+) -> dict:
     quantity = position.quantity
     if decision.fraction < 1:
         quantity = (position.quantity * decision.fraction).quantize(QUANT, rounding=ROUND_DOWN)
@@ -241,6 +254,16 @@ def manage_position(session: Session, position: PaperPosition, config: PaperConf
     }
 
 
+def _disabled_versions(session: Session) -> set[int]:
+    """Strategy versions whose strategy is disabled. Their BUY signals are not traded."""
+    rows = session.execute(
+        select(StrategyVersion.id)
+        .join(TradingStrategy, TradingStrategy.id == StrategyVersion.strategy_id)
+        .where(TradingStrategy.enabled.is_(False))
+    ).all()
+    return {row[0] for row in rows}
+
+
 def _entry_candidates(session: Session, config: PaperConfig, now: datetime) -> list[TradingSignal]:
     since = now - timedelta(seconds=config.signal_max_age_seconds)
     rows = session.scalars(
@@ -251,7 +274,12 @@ def _entry_candidates(session: Session, config: PaperConfig, now: datetime) -> l
     latest: dict[int, TradingSignal] = {}
     for row in rows:
         latest.setdefault(row.token_id, row)
-    buys = [row for row in latest.values() if row.action == "BUY"]
+    disabled = _disabled_versions(session)
+    buys = [
+        row
+        for row in latest.values()
+        if row.action == "BUY" and (row.strategy_version_id is None or row.strategy_version_id not in disabled)
+    ]
 
     def score(row: TradingSignal) -> float:
         try:
@@ -375,6 +403,25 @@ def try_entry(session: Session, signal: TradingSignal, config: PaperConfig, now:
         "position_id": position.id,
         "notional_usd": str(fill.notional_usd),
     }
+
+
+def close_position(session: Session, position_id: int, now: datetime | None = None) -> dict:
+    """Close an open paper position at the simulated sell price. Used by the dashboard."""
+    now = now or datetime.now(timezone.utc)
+    session.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": CYCLE_LOCK_ID})
+    position = session.scalar(select(PaperPosition).where(PaperPosition.id == position_id).with_for_update())
+    if position is None:
+        return {"action": "not_found"}
+    if position.status != "open":
+        return {"position_id": position.id, "action": "already_closed"}
+    config = current_config(session)
+    quote = latest_quote(session, position.token_id, now)
+    problem = quote_problem(quote, config)
+    if problem:
+        return {"position_id": position.id, "action": "deferred", "reason": problem}
+    position.last_price = quote.price_usd
+    position.last_marked_at = now
+    return execute_exit(session, position, quote, ExitDecision("manual", Decimal(1)), config, now)
 
 
 def run_cycle(session: Session, now: datetime | None = None) -> dict:

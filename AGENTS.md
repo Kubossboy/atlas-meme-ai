@@ -6,7 +6,7 @@ Read this file, `CLAUDE.md`, `docs/PROGRESS.md`, and `docs/MASTER_SPEC.md` befor
 
 ATLAS MEME AI is a private Solana memecoin intelligence console with autonomous **paper** trading. It collects market data, scores tokens from stored observations, and later phases will simulate trades. It must never sign or submit a real Solana transaction, and it must never ask for or store a wallet private key or seed phrase.
 
-Current status: **Phase 4 paper trading is in place. Phase 5 dashboard is next.**
+Current status: **Phase 5 dashboard is in place. Phase 6 testing is next.**
 
 ## Safety rules
 
@@ -21,8 +21,9 @@ Current status: **Phase 4 paper trading is in place. Phase 5 dashboard is next.*
 ## Architecture
 
 ```
-frontend/                 Next.js 16 dashboard (port 43123)
-backend/app/api/          FastAPI routes. Public /health. Versioned /api/v1
+frontend/                 Next.js 16 dashboard (port 43123). Pages in app/<route>/page.tsx,
+                          shell and widgets in components/atlas/, polling hook lib/use-api.ts
+backend/app/api/          FastAPI routes. Public /health. Versioned /api/v1 (v1.py, dashboard.py)
 backend/app/auth.py       Single-user session cookie, scrypt check, CSRF
 backend/app/safety.py     Paper-only and secret-material guards
 backend/app/execution/    Paper gate. Refuses live orders. No signer.
@@ -39,7 +40,7 @@ The API and worker use the host network so they can reach Postgres and Redis on 
 
 ### Eleven modules (`backend/app/modules/catalog.py`)
 
-| id | Spec name | Status after Phase 4 |
+| id | Spec name | Status after Phase 5 |
 | --- | --- | --- |
 | data_collection | Data Collection Engine | live once snapshots exist |
 | token_discovery | Token Discovery Engine | live once snapshots exist |
@@ -50,7 +51,7 @@ The API and worker use the host network so they can reach Postgres and Redis on 
 | risk_management | Risk Management Engine | safety breakdown per signal; entry limits and exits in `app/paper` |
 | paper_execution | Paper Trading Execution Engine | live once a portfolio snapshot exists |
 | portfolio_analytics | Portfolio and Performance Analytics | live once a portfolio snapshot exists |
-| web_dashboard | Web Dashboard | operations page shows regime, signals, wallets, and tokens |
+| web_dashboard | Web Dashboard | twelve section 12 pages against real endpoints |
 | monitoring | Monitoring and Administration | health, logs, provider status |
 
 ### Provider adapters (`backend/app/providers/`)
@@ -70,7 +71,7 @@ Collectors in `collectors/jobs.py` run from Celery beat: DexScreener and Jupiter
 
 Scoring lives in `backend/app/intelligence/`. Wallet realized PnL uses only rows with `attribution_status=swap` and an explicit `realized_pnl_usd`. Uncertain rows are counted and excluded. Classifications are the neutral labels from spec section 5. A ticker without a contract address does not become a social call. A missing factor is omitted and the remaining weights are renormalized. The market regime can return `NO TRADE`, which blocks `BUY`. The strategy row `multi-signal` stays disabled. Scoring itself writes no paper order.
 
-Paper trading lives in `backend/app/paper/` and runs as Celery task `atlas.paper.cycle` every 60 seconds under a Postgres advisory lock. Cash is the sum of `paper_ledger_entries`; the $500 deposit is written once with key `initial_deposit` and must never be rewritten or reset. Round USD amounts and quantities to 12 decimals and prices to 18 where they are created (`usd()` and `px()` in `simulator.py`) so stored rows reconcile exactly. Entry orders use key `entry:signal:{id}`; a partial unique index allows one open position per token. Bot `running` enters and exits, `paused` exits only, `stopped` only marks. Settings are `user_settings` key `paper_trading`, validated by `PaperConfig`.
+Paper trading lives in `backend/app/paper/` and runs as Celery task `atlas.paper.cycle` every 60 seconds under a Postgres advisory lock. Cash is the sum of `paper_ledger_entries`; the $500 deposit is written once with key `initial_deposit` and must never be rewritten or reset. Round USD amounts and quantities to 12 decimals and prices to 18 where they are created (`usd()` and `px()` in `simulator.py`) so stored rows reconcile exactly. Entry orders use key `entry:signal:{id}`; a partial unique index allows one open position per token. Bot `running` enters and exits, `paused` exits only, `stopped` only marks. BUY signals of a disabled strategy are skipped; `multi-signal` starts disabled. Settings are `user_settings` key `paper_trading`, validated by `PaperConfig`.
 
 ## Conventions
 
@@ -79,7 +80,7 @@ Paper trading lives in `backend/app/paper/` and runs as Celery task `atlas.paper
 - Persist only fields the provider actually returned. Use `null` for missing prices. Do not substitute zero.
 - Alembic revisions are additive. Do not edit `0001_initial` or `0002_domain` after they have shipped.
 - API routes live under `/api/v1`. State-changing requests need the CSRF cookie and `X-CSRF-Token`.
-- Frontend is Next.js App Router, TypeScript, Tailwind 4, shadcn/ui. Dashboard data comes from `/api/v1/system/status`, `/api/v1/tokens`, `/api/v1/signals`, `/api/v1/wallets`, and `/api/v1/analytics/performance`.
+- Frontend is Next.js App Router, TypeScript, Tailwind 4, shadcn/ui. Every page reads the API through `useApi` and changes state only through `mutate` (server-side, CSRF). No button may change frontend state alone. Keep empty states honest. `lightweight-charts` cannot parse the oklch/lab theme colors; pass hex or rgb. The dashboard calls PUT and PATCH, so CORS must allow them.
 - Tests belong in `backend/tests`. Use recorded JSON fixtures for parsers. A live smoke test may call public endpoints; it must not print secrets.
 - Logs are JSON. Run `configure_logging` so redaction stays on.
 
@@ -137,13 +138,13 @@ Spec section 10. Still no live signing.
 - Restart must not duplicate positions or reset the book.
 - `paper_execution` stays incapable of submitting a chain transaction.
 
-### Phase 5 — Dashboard (next)
+### Phase 5 — Dashboard (done)
 
 Spec section 12. Every control must call the API. Build the listed pages only against real endpoints. Empty states stay empty. The portfolio, positions, trades, orders, risk events, and paper settings endpoints from Phase 4 have no UI yet; the settings form must use `PUT /api/v1/paper/settings` and show its 422 field errors.
 
-### Phase 6 — Testing
+### Phase 6 — Testing (next)
 
-Spec section 17. Unit and financial correctness tests for the ledger exist in `tests/test_paper.py`. Still missing: WebSocket events, end-to-end browser tests, and provider-outage and database-reconnection reliability tests. Do not use fabricated profitability as evidence.
+Spec section 17. Unit and financial correctness tests for the ledger exist in `tests/test_paper.py`. Still missing: WebSocket events for tokens, signals, trades, and portfolio (only health is pushed); committed end-to-end browser tests (Playwright was run by hand in Phase 5, see `docs/PROGRESS.md`); provider-outage, rate-limit, and database-reconnection reliability tests. Do not use fabricated profitability as evidence.
 
 ### Phase 7 — Deployment
 

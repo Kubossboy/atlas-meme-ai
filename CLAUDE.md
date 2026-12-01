@@ -3,14 +3,14 @@
 This repository is the whole handoff. Do not assume a previous chat. Read, in order:
 
 1. `AGENTS.md` — architecture, conventions, commands, and safety rules.
-2. `docs/PROGRESS.md` — what Phases 1 through 4 delivered, test results, and limitations.
+2. `docs/PROGRESS.md` — what Phases 1 through 5 delivered, test results, and limitations.
 3. `docs/MASTER_SPEC.md` — product source of truth. Section 19 is the phase plan.
 4. `docs/DEPLOYMENT.md` — VPS, TLS, backup, and restore.
 5. `.env.example` — every environment variable and where optional keys come from.
 
 ## What this is
 
-A private Solana memecoin intelligence app with paper trading only. Phase 3 scoring and the Phase 4 paper ledger, simulator, risk limits, and exits are in place. Phase 5 (dashboard) is next.
+A private Solana memecoin intelligence app with paper trading only. Scoring, the paper ledger and simulator, and the twelve-page dashboard are in place. Phase 6 (remaining tests) is next.
 
 ## Safety (do not weaken these)
 
@@ -23,8 +23,8 @@ A private Solana memecoin intelligence app with paper trading only. Phase 3 scor
 
 ## Where code lives
 
-- `frontend/` — Next.js dashboard on port 43123.
-- `backend/app/api/v1.py` — REST API.
+- `frontend/` — Next.js dashboard on port 43123: `app/<route>/page.tsx`, `components/atlas/`, `lib/use-api.ts`.
+- `backend/app/api/v1.py`, `backend/app/api/dashboard.py` — REST API.
 - `backend/app/providers/` — DexScreener, Jupiter, public Solana RPC, Helius, Birdeye, X.
 - `backend/app/intelligence/` — wallet performance, token risk, market regime, social extraction, signal scores.
 - `backend/app/collectors/` — Celery jobs and Postgres persistence.
@@ -45,6 +45,8 @@ Dashboard: http://127.0.0.1:43123 (`atlas` / `atlas-local-dev` in development). 
 
 ## Next step
 
-Implement **Phase 5 — Dashboard** from `docs/MASTER_SPEC.md` section 12 and the checklist in `AGENTS.md`. Build pages only against real endpoints, including the Phase 4 portfolio, positions, trades, orders, risk events, and paper settings APIs. When the phase is done, update `docs/PROGRESS.md`.
+Implement **Phase 6 — Testing** from `docs/MASTER_SPEC.md` section 17 and the checklist in `AGENTS.md`: WebSocket events, committed Playwright end-to-end tests, and reliability tests (provider outage, rate limits, worker restart, database reconnection). When the phase is done, update `docs/PROGRESS.md`.
 
-Phases 6 and 7 remain: the remaining reliability and end-to-end tests, then deployment hardening. Details are in `AGENTS.md` and spec section 19.
+Phase 7 (deployment hardening) remains after that. Details are in `AGENTS.md` and spec section 19.
+
+Note: the bot trades only when the `multi-signal` strategy is enabled in Strategy Lab, and live signals rarely reach `BUY` without X or wallet data (confidence 0.55 < 0.6). See `docs/PROGRESS.md`.

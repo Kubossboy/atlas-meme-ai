@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.intelligence.market import regime_from_observations
+from app.intelligence.market import MIN_TRADEABLE_LIQUIDITY_USD, regime_from_observations
 from app.intelligence.risk import assess_token
 from app.intelligence.signals import WEIGHTS, score_signal
 from app.intelligence.social import extract_calls
@@ -211,11 +211,14 @@ def score_stored_tokens(session: Session) -> dict:
         liquidity = _float((snap.payload or {}).get("liquidity_usd"))
         if liquidity is not None:
             liquidities.append(liquidity)
+    tradeable = [value for value in liquidities if value >= MIN_TRADEABLE_LIQUIDITY_USD]
     regime = regime_from_observations(
         _sol_prices(session),
-        median_liquidity_usd=float(median(liquidities)) if liquidities else None,
+        median_liquidity_usd=float(median(tradeable)) if tradeable else None,
         new_token_count=len(pairs),
+        tradeable_token_count=len(tradeable),
     )
+    regime["all_tokens_median_liquidity_usd"] = float(median(liquidities)) if liquidities else None
     now = datetime.now(timezone.utc)
     session.add(
         MarketEvent(

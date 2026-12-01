@@ -2,7 +2,7 @@
 
 Master spec: `docs/MASTER_SPEC.md`. Agent guide: `AGENTS.md`.
 
-Status on 2026-12-01: **Phase 4 complete. Phase 5 (dashboard) is next.**
+Status on 2026-12-01: **Phase 5 complete. Phase 6 (remaining tests) is next.**
 
 ## Phase 1 — Foundation
 
@@ -63,6 +63,22 @@ Delivered (`backend/app/paper/`, migration `0003_paper_ledger`):
 
 Verified on 2026-12-01: **56 passed** (`.venv/bin/pytest --deselect tests/test_providers.py::test_logs_redact_api_key_query`). That one live smoke test needs outbound access to public Solana RPC and failed only because the build sandbox's proxy blocked it. New tests cover fills, slippage, fees, partial and failed fills, sizing, every risk limit, stop loss, take profit, trailing stop, max holding, ledger reconciliation (cash = ledger = replay of fills, equity = cash + marks = capital + realized + unrealized, quantities reconcile), duplicate signals, restart without a second deposit, stale data, paused and stopped states, the daily loss limit, and the API. `alembic downgrade 0002_domain` and `upgrade head` both ran. A real Celery worker wrote the deposit once and stored snapshots. Providers were blocked by the sandbox network, so no live paper trade happened there.
 
+## Phase 5 — Dashboard
+
+Delivered:
+
+- **Twelve pages** (spec section 12), each reading only real endpoints: Overview, Token Scanner, Smart Wallets, Trader Intelligence, X Intelligence, AI Decision Engine, Live Paper Trades, Portfolio, Performance Analytics, Strategy Lab, Activity Logs, Settings. Next.js App Router routes under `frontend/app/`, a shared shell in `frontend/components/atlas/shell.tsx` (sign-in, navigation, live health over the WebSocket), and a polling hook `frontend/lib/use-api.ts` (5–30 s). Graphite dark theme with restrained gain and loss colors. Desktop-first; no horizontal scroll at 390 px.
+- **Controls with backend effects:** start, pause (stop new entries), resume, stop; close a paper position (`POST /api/v1/paper/positions/{id}/close`, simulated sell, audited); enable or disable a strategy (`PATCH /api/v1/strategies/{id}`); edit every risk setting (`PUT /api/v1/paper/settings`, field errors shown); manage the wallet watchlist (`PUT /api/v1/settings/watchlist`, used by the Solana collector together with `WATCHED_WALLETS`); manage monitored X accounts (`POST/PATCH /api/v1/social/accounts`, the X collector searches `from:` those handles); test-fetch a provider.
+- **Strategy gate.** The paper engine now skips `BUY` signals whose strategy is disabled. `multi-signal` is created disabled, so **the bot opens nothing until you enable it in Strategy Lab.**
+- **Analytics.** `GET /api/v1/analytics/paper`: win rate, ROI, profit factor, max drawdown, average win and loss, per-strategy comparison, exit reasons (`app/paper/analytics.py`). Labeled as simulated, in-sample results.
+- **Token scanner data.** `/api/v1/tokens` now returns market cap, 24h volume, 24h change, DEX, and the latest signal with its safety score.
+- **Market regime change (option B).** The low-liquidity rule now uses only tokens with at least $10,000 liquidity and needs three of them. Fresh micro-cap launches no longer force `NO TRADE` for the whole market; each one is still refused by the paper engine's minimum liquidity.
+- CORS now allows `PUT` and `PATCH` (the settings form failed without it; a test covers the preflight).
+
+Verified on 2026-12-01: **64 passed** (`cd backend && .venv/bin/pytest`, including the live public-endpoint test). Frontend `npm run lint` and `npm run build` passed. In a real browser (Playwright, Chromium) against a running API, worker, and live DexScreener/Jupiter/RPC data, all twelve pages loaded without errors; stop, start, saving a risk setting, a rejected invalid risk setting, and a rejected invalid wallet address all worked; four pages had no horizontal overflow at 390 px. The positions, fills, orders, closing a position, and the equity chart were checked against a throwaway database filled with the test fixtures, because live signals did not reach `BUY` during the session.
+
+Live observation: with option B the regime became `TRADEABLE` once three liquid tokens were collected, and the best live score reached 75. Signals still stayed `WAIT` because confidence was 0.55: without wallet and X data only three factors (weights 0.20 + 0.20 + 0.15) exist, and `BUY` needs confidence 0.6. That rule is unchanged.
+
 ## Known limitations
 
 - Token discovery is DexScreener's latest profile list, not a full scan of every launchpad.
@@ -75,10 +91,12 @@ Verified on 2026-12-01: **56 passed** (`.venv/bin/pytest --deselect tests/test_p
 - Positions are marked at the stored provider price, not at the executable sell price, so unrealized PnL does not include exit slippage.
 - Exits run once per cycle (60 s) on stored snapshots (DexScreener every 90 s). A gap through the stop fills at the lower observed price.
 - Live signals rarely reach `BUY` because wallet and social factors are usually missing, so few paper trades are expected without X or wallet data.
-- The dashboard is one operations page, not the section 12 page set.
+- WebSocket pushes only system health. Pages poll REST every 5–30 seconds; token, signal, trade, and portfolio events are not pushed yet.
+- Without `X_BEARER_TOKEN` or reliable wallet history, live signals cannot reach confidence 0.6, so live `BUY` signals are not expected.
+- Not built: reset paper portfolio (it conflicts with the append-only ledger and needs a book-epoch design), notification preferences, backtesting, wallet clusters, holder distribution, per-wallet trade history, narrative and sentiment tracking.
 - Retention periods are documented in `backend/app/retention.py` and are not enforced.
 - Compose runs the API and worker on the host network so outbound provider calls work when the bridge has no route.
 
 ## Not started
 
-Phase 5 full dashboard (including settings controls and portfolio pages), Phase 6 financial and recovery tests, Phase 7 deployment hardening beyond the current Compose file and `docs/DEPLOYMENT.md`.
+Phase 6 financial and recovery tests, Phase 7 deployment hardening beyond the current Compose file and `docs/DEPLOYMENT.md`.

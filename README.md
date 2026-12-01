@@ -4,7 +4,7 @@ Private Solana memecoin intelligence console. It collects market data, scores to
 
 The product spec is [`docs/MASTER_SPEC.md`](docs/MASTER_SPEC.md). What is already built is [`docs/PROGRESS.md`](docs/PROGRESS.md). People and agents continuing the work should read [`AGENTS.md`](AGENTS.md) or [`CLAUDE.md`](CLAUDE.md) first.
 
-**Current phase: 4 complete. Next work is Phase 5 (dashboard), not live trading.**
+**Current phase: 5 complete. Next work is Phase 6 (tests), not live trading.**
 
 ## Quick start
 
@@ -87,7 +87,15 @@ Phase 3: wallet performance, token risk, market regime, social-call extraction f
 
 Phase 4: a $500 paper ledger with simulated fills (price impact, slippage, fees, partial and failed fills), risk-based sizing and limits, stop loss, take profit, trailing stop, and restart-safe idempotency. Start it with `POST /api/v1/system/start`; tune it with `PUT /api/v1/paper/settings`.
 
-Not built yet: the full dashboard page set (Phase 5).
+Phase 5: a twelve-page dashboard (overview, token scanner, wallets, traders, X, AI decisions, paper trades, portfolio, performance, strategy lab, logs, settings). Every control calls the API.
+
+### Let the bot trade (paper)
+
+1. Sign in and open **Strategy Lab**. Enable `multi-signal` (it starts disabled).
+2. Press **Start** on the Overview or Settings page.
+3. Tune limits in **Settings → Risk parameters**.
+
+Without `X_BEARER_TOKEN` or wallet history, live signals rarely reach `BUY`, because only three of five factors are available. See `docs/PROGRESS.md`.
 
 ## Deploy
 

@@ -149,6 +149,16 @@ def test_market_regime_says_no_trade_when_sol_history_is_missing():
     regime = regime_from_observations([], median_liquidity_usd=None, new_token_count=0)
     assert regime["recommendation"] == "NO TRADE"
     weak = regime_from_observations([100, 90], median_liquidity_usd=50_000, new_token_count=2)
+    thin = regime_from_observations(
+        [100, 101], median_liquidity_usd=50_000, new_token_count=20, tradeable_token_count=2
+    )
+    assert thin["recommendation"] == "NO TRADE"
+    assert thin["regime"] == "low-liquidity"
+    # Tiny fresh pools are excluded: three deep pools are enough to trade.
+    deep = regime_from_observations(
+        [100, 101], median_liquidity_usd=80_000, new_token_count=20, tradeable_token_count=3
+    )
+    assert deep["recommendation"] == "TRADEABLE"
     assert weak["recommendation"] == "NO TRADE"
 
 

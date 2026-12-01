@@ -28,6 +28,26 @@ async function ensureCsrf(): Promise<string> {
   return csrfToken;
 }
 
+type FieldProblem = { field?: string; message?: string; loc?: unknown[]; msg?: string };
+
+/** FastAPI sends a string, or a list of field problems for 422 responses. */
+function describeDetail(detail: unknown): string | null {
+  if (typeof detail === "string") {
+    return detail;
+  }
+  if (Array.isArray(detail)) {
+    const parts = detail.map((item: FieldProblem) => {
+      const field =
+        item.field ??
+        (Array.isArray(item.loc) ? item.loc.filter((part) => part !== "body").join(".") : "");
+      const message = (item.message ?? item.msg ?? "invalid").replace(/^Value error, /, "");
+      return field ? `${field}: ${message}` : message;
+    });
+    return parts.join("; ");
+  }
+  return null;
+}
+
 export class ApiError extends Error {
   status: number;
 
@@ -59,10 +79,8 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let detail = response.statusText;
     try {
-      const payload = (await response.json()) as { detail?: string };
-      if (typeof payload.detail === "string") {
-        detail = payload.detail;
-      }
+      const payload = (await response.json()) as { detail?: unknown };
+      detail = describeDetail(payload.detail) ?? detail;
     } catch {
       detail = response.statusText;
     }

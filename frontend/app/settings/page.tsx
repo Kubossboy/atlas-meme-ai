@@ -1,0 +1,368 @@
+"use client";
+
+import { FormEvent, useState } from "react";
+
+import { EmptyState, Loaded, Notice, PageHeader, Section, Status } from "@/components/atlas/ui";
+import { BotControls } from "@/components/atlas/widgets";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { mutate, useApi } from "@/lib/use-api";
+import type { Overview, PaperSettings, SocialAccount } from "@/lib/types";
+
+type FieldSpec = { key: string; label: string; unit: "pct" | "usd" | "int" | "bps" | "seconds" | "ms" | "hours"; help?: string };
+
+const GROUPS: { title: string; fields: FieldSpec[] }[] = [
+  {
+    title: "Position sizing and limits",
+    fields: [
+      { key: "risk_per_trade_pct", label: "Risk per trade", unit: "pct", help: "Equity lost if the stop loss is hit." },
+      { key: "max_risk_per_trade_pct", label: "Maximum risk per trade", unit: "pct" },
+      { key: "max_position_pct", label: "Maximum position size", unit: "pct", help: "Share of equity." },
+      { key: "max_portfolio_exposure_pct", label: "Maximum portfolio exposure", unit: "pct" },
+      { key: "max_open_positions", label: "Maximum open positions", unit: "int" },
+      { key: "daily_loss_limit_pct", label: "Daily loss limit", unit: "pct", help: "New entries stop for the rest of the UTC day." },
+      { key: "min_order_usd", label: "Minimum order", unit: "usd" },
+      { key: "min_liquidity_usd", label: "Minimum token liquidity", unit: "usd" },
+    ],
+  },
+  {
+    title: "Exits",
+    fields: [
+      { key: "stop_loss_pct", label: "Stop loss", unit: "pct", help: "Below the entry price." },
+      { key: "partial_take_profit_pct", label: "Partial take profit at", unit: "pct" },
+      { key: "partial_take_profit_fraction", label: "Partial take profit sells", unit: "pct", help: "Share of the position." },
+      { key: "take_profit_pct", label: "Final take profit at", unit: "pct" },
+      { key: "trailing_stop_pct", label: "Trailing stop", unit: "pct", help: "From the high, after the partial take profit." },
+      { key: "max_holding_hours", label: "Maximum holding time", unit: "hours" },
+    ],
+  },
+  {
+    title: "Execution simulator",
+    fields: [
+      { key: "max_quote_age_seconds", label: "Maximum data age", unit: "seconds", help: "Older data refuses the trade." },
+      { key: "base_slippage_bps", label: "Base slippage", unit: "bps" },
+      { key: "latency_ms", label: "Simulated latency", unit: "ms" },
+      { key: "latency_drift_bps_per_second", label: "Latency drift per second", unit: "bps" },
+      { key: "max_price_impact_pct", label: "Maximum price impact", unit: "pct", help: "Larger orders fill partially." },
+      { key: "swap_fee_bps", label: "Swap fee", unit: "bps" },
+      { key: "network_fee_usd", label: "Network fee", unit: "usd" },
+      { key: "priority_fee_usd", label: "Priority fee", unit: "usd" },
+      { key: "signal_max_age_seconds", label: "Signal maximum age", unit: "seconds" },
+    ],
+  },
+];
+
+const SUFFIX: Record<FieldSpec["unit"], string> = { pct: "%", usd: "USD", int: "", bps: "bps", seconds: "s", ms: "ms", hours: "h" };
+
+function toDisplay(value: string | number | undefined, unit: FieldSpec["unit"]): string {
+  if (value === undefined) {
+    return "";
+  }
+  if (unit === "pct") {
+    return String(Number((Number(value) * 100).toPrecision(10)));
+  }
+  return String(Number(value));
+}
+
+function fromDisplay(value: string, unit: FieldSpec["unit"]): string | number {
+  if (unit === "pct") {
+    return String(Number((Number(value) / 100).toPrecision(10)));
+  }
+  if (unit === "int" || unit === "seconds" || unit === "ms" || unit === "hours") {
+    return Number(value);
+  }
+  return value;
+}
+
+function RiskForm() {
+  const settings = useApi<{ settings: PaperSettings; defaults: PaperSettings }>("/api/v1/paper/settings", 0);
+  // Only edited fields live in state; everything else shows the stored value.
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+  const [pending, setPending] = useState(false);
+  const values: Record<string, string> = {};
+  for (const group of GROUPS) {
+    for (const field of group.fields) {
+      values[field.key] = edits[field.key] ?? toDisplay(settings.data?.settings[field.key], field.unit);
+    }
+  }
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!settings.data) {
+      return;
+    }
+    const changed: Record<string, string | number> = {};
+    for (const group of GROUPS) {
+      for (const field of group.fields) {
+        const original = toDisplay(settings.data.settings[field.key], field.unit);
+        if (values[field.key] !== original) {
+          if (values[field.key].trim() === "" || !Number.isFinite(Number(values[field.key]))) {
+            setMessage({ tone: "error", text: `${field.label} must be a number.` });
+            return;
+          }
+          changed[field.key] = fromDisplay(values[field.key], field.unit);
+        }
+      }
+    }
+    if (Object.keys(changed).length === 0) {
+      setMessage({ tone: "info", text: "Nothing changed." });
+      return;
+    }
+    setPending(true);
+    const problem = await mutate("/api/v1/paper/settings", { method: "PUT", body: JSON.stringify(changed) });
+    setPending(false);
+    setMessage(problem ? { tone: "error", text: problem } : { tone: "info", text: `Saved ${Object.keys(changed).length} setting(s). The next paper cycle uses them.` });
+    if (!problem) {
+      setEdits({});
+    }
+    settings.reload();
+  }
+
+  return (
+    <Loaded resource={settings}>
+      {(body) => (
+        <form onSubmit={onSubmit} className="flex flex-col gap-5" noValidate>
+          <p className="text-xs text-muted-foreground">Starting capital: {body.settings.starting_capital_usd} USD (fixed once the ledger has its deposit).</p>
+          {GROUPS.map((group) => (
+            <fieldset key={group.title} className="flex flex-col gap-3">
+              <legend className="mb-2 text-sm font-medium">{group.title}</legend>
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {group.fields.map((field) => (
+                  <div key={field.key} className="flex flex-col gap-1">
+                    <Label htmlFor={field.key}>
+                      {field.label} {SUFFIX[field.unit] ? <span className="text-muted-foreground">({SUFFIX[field.unit]})</span> : null}
+                    </Label>
+                    <Input
+                      id={field.key}
+                      inputMode="decimal"
+                      value={values[field.key] ?? ""}
+                      onChange={(e) => setEdits((current) => ({ ...current, [field.key]: e.target.value }))}
+                      aria-describedby={field.help ? `${field.key}-help` : undefined}
+                    />
+                    <span id={`${field.key}-help`} className="text-xs text-muted-foreground">
+                      {field.help ? `${field.help} ` : ""}Default {toDisplay(body.defaults[field.key], field.unit)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </fieldset>
+          ))}
+          {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+          <Button type="submit" className="w-fit" disabled={pending}>
+            {pending ? "Saving" : "Save risk settings"}
+          </Button>
+        </form>
+      )}
+    </Loaded>
+  );
+}
+
+function WatchlistEditor() {
+  const watchlist = useApi<{ wallets: string[]; from_environment: string[] }>("/api/v1/settings/watchlist", 0);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+  const text = draft ?? (watchlist.data?.wallets ?? []).join("\n");
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const wallets = text.split(/[\s,]+/).map((item) => item.trim()).filter(Boolean);
+    const problem = await mutate("/api/v1/settings/watchlist", { method: "PUT", body: JSON.stringify({ wallets }) });
+    setMessage(problem ? { tone: "error", text: problem } : { tone: "info", text: `Saved ${wallets.length} wallet(s).` });
+    if (!problem) {
+      setDraft(null);
+    }
+    watchlist.reload();
+  }
+
+  return (
+    <Loaded resource={watchlist}>
+      {(body) => (
+        <form onSubmit={save} className="flex flex-col gap-2">
+          <Label htmlFor="watchlist-input">Solana wallet addresses, one per line (public addresses only, never a key)</Label>
+          <textarea
+            id="watchlist-input"
+            rows={5}
+            spellCheck={false}
+            className="rounded-md border border-input bg-transparent p-2 font-mono text-xs"
+            value={text}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          {body.from_environment.length ? (
+            <p className="text-xs text-muted-foreground">Also watched from WATCHED_WALLETS: {body.from_environment.join(", ")}</p>
+          ) : null}
+          {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+          <Button type="submit" className="w-fit">
+            Save watchlist
+          </Button>
+        </form>
+      )}
+    </Loaded>
+  );
+}
+
+function SocialAccounts() {
+  const accounts = useApi<{ items: SocialAccount[]; credentials: string }>("/api/v1/social/accounts", 0);
+  const [handle, setHandle] = useState("");
+  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+
+  async function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const problem = await mutate("/api/v1/social/accounts", { method: "POST", body: JSON.stringify({ handle }) });
+    setMessage(problem ? { tone: "error", text: problem } : { tone: "info", text: `Monitoring @${handle.replace(/^@/, "")}.` });
+    if (!problem) {
+      setHandle("");
+    }
+    accounts.reload();
+  }
+
+  async function toggle(account: SocialAccount) {
+    const problem = await mutate(`/api/v1/social/accounts/${account.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: !account.enabled }),
+    });
+    setMessage(problem ? { tone: "error", text: problem } : null);
+    accounts.reload();
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <form onSubmit={add} className="flex flex-wrap items-end gap-2">
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="x-handle">X handle</Label>
+          <Input id="x-handle" placeholder="@handle" value={handle} onChange={(e) => setHandle(e.target.value)} />
+        </div>
+        <Button type="submit" disabled={!handle.trim()}>
+          Add account
+        </Button>
+      </form>
+      {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+      <Loaded resource={accounts}>
+        {(body) => {
+          const monitored = body.items.filter((row) => row.monitored);
+          return monitored.length === 0 ? (
+            <EmptyState title="No monitored accounts">{body.credentials}.</EmptyState>
+          ) : (
+            <Table>
+              <caption className="sr-only">Monitored X accounts</caption>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Handle</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="sr-only">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {monitored.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell>@{row.handle}</TableCell>
+                    <TableCell>
+                      <Status value={row.enabled ? "enabled" : "disabled"} />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button type="button" size="sm" variant="outline" onClick={() => void toggle(row)}>
+                        {row.enabled ? "Pause" : "Resume"}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          );
+        }}
+      </Loaded>
+    </div>
+  );
+}
+
+function Providers() {
+  const status = useApi<Overview>("/api/v1/system/status", 15000);
+  const [message, setMessage] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+
+  async function fetchNow(id: string) {
+    setPending(id);
+    const problem = await mutate(`/api/v1/providers/${id}/fetch`, { method: "POST" });
+    setPending(null);
+    setMessage(problem ? `${id}: ${problem}` : `${id}: fetched`);
+    status.reload();
+  }
+
+  return (
+    <Loaded resource={status}>
+      {(body) => (
+        <div className="flex flex-col gap-2">
+          {message ? <Notice>{message}</Notice> : null}
+          <Table>
+            <caption className="sr-only">Data providers</caption>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Provider</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Detail</TableHead>
+                <TableHead className="sr-only">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {body.providers.map((provider) => (
+                <TableRow key={provider.id}>
+                  <TableCell>{provider.id}</TableCell>
+                  <TableCell>
+                    <Status value={provider.status} />
+                  </TableCell>
+                  <TableCell className="max-w-md whitespace-normal text-xs">{provider.detail}</TableCell>
+                  <TableCell className="text-right">
+                    <Button type="button" size="sm" variant="outline" disabled={pending !== null} onClick={() => void fetchNow(provider.id)}>
+                      {pending === provider.id ? "Fetching" : "Test fetch"}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <p className="text-xs text-muted-foreground">
+            API keys are set only in the server&apos;s .env file (HELIUS_API_KEY, BIRDEYE_API_KEY, X_BEARER_TOKEN, JUPITER_API_KEY). The dashboard never accepts or shows them.
+          </p>
+        </div>
+      )}
+    </Loaded>
+  );
+}
+
+export default function SettingsPage() {
+  const status = useApi<Overview>("/api/v1/system/status", 10000);
+  return (
+    <>
+      <PageHeader title="Settings" description="Every change here is saved on the server, audited, and used by the worker on its next cycle." />
+      <Section title="System controls">
+        <Loaded resource={status}>{(body) => <BotControls bot={body.bot} onChange={status.reload} />}</Loaded>
+      </Section>
+      <Section title="Risk parameters">
+        <RiskForm />
+      </Section>
+      <div id="watchlist" className="scroll-mt-4">
+        <Section title="Wallet watchlist">
+          <WatchlistEditor />
+        </Section>
+      </div>
+      <div id="social" className="scroll-mt-4">
+        <Section title="Monitored X accounts">
+          <SocialAccounts />
+        </Section>
+      </div>
+      <Section title="Data providers">
+        <Providers />
+      </Section>
+      <Section title="Strategy configuration">
+        <p className="text-sm text-muted-foreground">
+          Enable or disable strategies and inspect their versions in the <a href="/strategies" className="underline">Strategy Lab</a>.
+        </p>
+      </Section>
+      <Section title="Notification preferences">
+        <p className="text-sm text-muted-foreground">Not implemented yet. No email, push, or chat notifier is configured on the server.</p>
+      </Section>
+    </>
+  );
+}
