@@ -134,7 +134,20 @@ The owner wanted the full dashboard without running a server. https://kubossboy.
 
 Verified on 2026-12-01: 10 engine tests pass. The export, served under `/atlas-meme-ai/`, loaded all twelve pages in Chromium against live DexScreener and Jupiter data with no page errors (37 tokens scored, regime neutral and tradeable, no BUY at that moment). With a seeded account, the trades, portfolio, and performance pages showed the fills, equity chart, and statistics, and closing a position from the trades page sold it and recorded the fill. GitHub's `pages-build-deployment` run succeeded. The published URL itself could not be opened from the build sandbox.
 
-Limits: trades only while a tab is open (phones pause background tabs); each browser keeps its own account; wallet and X intelligence need the server.
+Limits: trades only while a tab is open (phones pause background tabs); each browser keeps its own account; X intelligence needs the server.
+
+## Smart wallets in browser mode (Helius)
+
+The owner asked for top-trader wallets (Fomo, Axiom). Neither offers a public API, so the owner adds public addresses by hand (from Kolscan, GMGN, or Axiom profiles) and supplies their own free Helius key.
+
+- Settings, "Helius API key" (browser mode only): the key is tested with `getSlot` before it is saved, kept in `localStorage["atlas-helius-key"]`, sent only to `mainnet.helius-rpc.com`, and excluded from the account backup. Show, test, and remove buttons.
+- Settings, "Wallet watchlist": up to 25 base58 addresses, validated, stored in the browser account.
+- `frontend/lib/local/wallets.js`: each wallet is polled at most every 3 minutes (`getSignaturesForAddress`, 10 signatures, cursor `until` the last seen; first poll looks back 24 hours), then `getTransaction` (jsonParsed). A token gained while the wallet paid SOL, USDC, or USDT is a buy; a token given up while it received them is a sell. Transfers and airdrops are ignored. The last 500 events are kept and de-duplicated by signature and mint.
+- Engine factor `smart_money` (weight 0.25): distinct watched wallets that traded the token in the last 6 hours. 1 buyer = 60, +15 per extra buyer, -15 per seller; sellers only = 40 (-10 each); no watched activity = no data (null). With it, confidence can reach 0.95, so tokens that watched wallets buy can clear the BUY rule. Tokens bought recently are added to the priced and scored list (up to 15).
+- Smart Wallets page in browser mode: "Smart money now", watched wallets with poll status, and the activity feed with Solscan links. The Helius provider row and the Smart Wallet Intelligence module show live or unavailable with the reason.
+- Not built: an automatic leaderboard (Solana Tracker needs a second key; the owner chose Helius only for now) and wallet PnL.
+
+Verified on 2026-12-01: 20 browser tests pass (`engine.test.mjs`, `wallets.test.mjs`, including a mocked Helius poll). In Chromium against the export, with Helius mocked: saving a key ran the test call, the key stayed out of the account backup, a watched wallet's buy appeared on the Smart Wallets page, and no page had errors. A real Helius key was not available in the sandbox.
 
 ## Known limitations
 

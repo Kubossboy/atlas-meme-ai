@@ -2,11 +2,12 @@
 
 // Browser mode API. Answers the same /api/v1 routes as the FastAPI backend,
 // in the same shapes, from the in-browser engine. Features that need a server
-// (wallet history, X, Helius) answer "unavailable" exactly like the backend
-// does without credentials. Nothing here can sign or submit a transaction.
+// (X, Birdeye) answer "unavailable" exactly like the backend does without
+// credentials. Watched wallets use the owner's own Helius key (wallets.js). Nothing here can sign or submit a transaction.
 
 import { DEFAULTS, WEIGHTS, closePosition, portfolio, replayCash, validateConfig } from "./engine.js";
-import { getState, replaceState, runNow, runnerStatus, save } from "./runner";
+import { getState, pollWalletsSoon, replaceState, runNow, runnerStatus, save } from "./runner";
+import { MAX_WALLETS, SMART_WINDOW_MS, isAddress, readKey, smartMoney } from "./wallets.js";
 
 export class LocalApiError extends Error {
   status: number;
@@ -116,15 +117,18 @@ const PROVIDERS: { id: string; kind: string; key: string }[] = [
   { id: "dexscreener", kind: "market", key: "dexscreener" },
   { id: "jupiter", kind: "price", key: "sol_price" },
   { id: "jupiter_audit", kind: "token audit", key: "token_audit" },
+  { id: "helius", kind: "wallet activity", key: "helius" },
 ];
 
 function providerRows(s: Any) {
   const rows = PROVIDERS.map((p) => {
     const raw: string | undefined = s.providers?.[p.key]?.status;
     const live = typeof raw === "string" && raw.startsWith("live");
-    return { id: p.id, kind: p.kind, status: raw ? (live ? "live" : "unavailable") : "unavailable", detail: raw ?? "not checked yet" };
+    let detail = raw ?? "not checked yet";
+    if (p.key === "helius" && !raw) detail = readKey() ? "key saved; first poll on the next cycle" : "add your Helius API key in Settings";
+    return { id: p.id, kind: p.kind, status: raw ? (live ? "live" : "unavailable") : "unavailable", detail };
   });
-  for (const id of ["solana_rpc", "helius", "birdeye", "x"]) {
+  for (const id of ["solana_rpc", "birdeye", "x"]) {
     rows.push({ id, kind: "server only", status: "unavailable", detail: SERVER_ONLY });
   }
   return rows;
@@ -135,7 +139,9 @@ function modules(s: Any) {
   const off = (id: string, name: string) => ({ id, name, status: "unavailable", detail: SERVER_ONLY });
   return [
     live("data_collection", "Data Collection Engine", `${s.lastTokens.length} tokens in the last pass`),
-    off("smart_wallet_intelligence", "Smart Wallet Intelligence"),
+    String(s.providers?.helius?.status ?? "").startsWith("live")
+      ? live("smart_wallet_intelligence", "Smart Wallet Intelligence", `${(s.watchlist ?? []).length} watched wallets via Helius`)
+      : { id: "smart_wallet_intelligence", name: "Smart Wallet Intelligence", status: "unavailable", detail: "add a Helius key and wallets in Settings" },
     off("social_intelligence", "X / Social Intelligence"),
     live("token_discovery", "Token Discovery Engine", "DexScreener profiles and boosts"),
     live("onchain_analytics", "On-chain Analytics", "Jupiter token audit: mint, freeze, top holders"),
@@ -534,7 +540,7 @@ export async function localApi(method: string, path: string, body: unknown): Pro
           config: {
             weights: WEIGHTS,
             buy_rule: "score >= 70, confidence >= 0.6, at least 3 factors, safety >= 55, tradeable market, 24h change < 100%",
-            note: "browser mode replaces the wallet and X factors with trading activity (24h volume / pool liquidity)",
+            note: "browser mode replaces the X factor with trading activity (24h volume / pool liquidity); smart_money counts watched wallets (Helius) that bought in the last 6 hours",
           },
           approved: false,
           created_at: iso(s.createdAt ?? Date.now()),
@@ -558,17 +564,71 @@ export async function localApi(method: string, path: string, body: unknown): Pro
   if (p === "/providers/status") return { items: providerRows(s), status: "ok", detail: "browser providers" };
   const fetchMatch = p.match(/^\/providers\/([a-z_]+)\/fetch$/);
   if (fetchMatch && m === "POST") {
-    if (!["dexscreener", "jupiter", "jupiter_audit"].includes(fetchMatch[1])) throw new LocalApiError(503, SERVER_ONLY);
+    if (!["dexscreener", "jupiter", "jupiter_audit", "helius"].includes(fetchMatch[1])) throw new LocalApiError(503, SERVER_ONLY);
+    if (fetchMatch[1] === "helius") pollWalletsSoon();
     await runNow();
     return { ok: true };
   }
 
   if (p === "/wallets") {
-    return { ...page([], url, "", `wallet tracking ${SERVER_ONLY}`), transactions: 0 };
+    const events = (s.walletTracking?.events ?? []) as Any[];
+    const cursors = (s.walletTracking?.cursors ?? {}) as Record<string, Any>;
+    const rows = ((s.watchlist ?? []) as string[]).map((address) => {
+      const mine = events.filter((e) => e.wallet === address);
+      return {
+        address,
+        chain: "solana",
+        classification: "watched",
+        metrics: null,
+        buys: mine.filter((e) => e.side === "buy").length,
+        sells: mine.filter((e) => e.side === "sell").length,
+        last_trade_at: iso(mine[0]?.at),
+        polled_at: iso(cursors[address]?.polledAt || undefined),
+        error: cursors[address]?.error ?? null,
+      };
+    });
+    const detail = readKey() ? "no wallet in the watchlist" : "add your Helius API key and wallets in Settings";
+    return { ...page(rows, url, "watched wallets", detail), transactions: events.length };
+  }
+  if (p === "/wallets/activity") {
+    const now = Date.now();
+    const symbols = new Map(((s.lastTokens ?? []) as Any[]).map((t) => [t.mint, t.symbol]));
+    const rows = ((s.walletTracking?.events ?? []) as Any[]).map((e, i) => ({
+      id: i,
+      wallet: e.wallet,
+      mint: e.mint,
+      symbol: symbols.get(e.mint) ?? null,
+      side: e.side,
+      amount: str(e.amount),
+      signature: e.signature,
+      at: iso(e.at),
+    }));
+    const summary = smartMoney(s.walletTracking?.events ?? [], now);
+    const hot = Object.entries(summary)
+      .filter(([, r]) => (r as Any).buyers > 0)
+      .map(([mint, r]) => ({ mint, symbol: symbols.get(mint) ?? null, ...(r as Any), last_buy_at: iso((r as Any).lastBuyAt) }))
+      .sort((a, b) => b.buyers - a.buyers || String(b.last_buy_at).localeCompare(String(a.last_buy_at)));
+    return {
+      ...page(rows, url, "buys and sells of watched wallets", readKey() ? "no trade by a watched wallet yet" : "add your Helius API key in Settings"),
+      hot,
+      window_hours: SMART_WINDOW_MS / 3600_000,
+      helius: s.providers?.helius?.status ?? (readKey() ? "key saved; first poll on the next cycle" : "no key"),
+    };
   }
   if (p === "/settings/watchlist") {
-    if (m === "GET") return { wallets: [], from_environment: [] };
-    throw new LocalApiError(501, `the wallet watchlist ${SERVER_ONLY}`);
+    if (m === "GET") return { wallets: s.watchlist ?? [], from_environment: [] };
+    if (m === "PUT") {
+      const wallets = [...new Set((((body as Any)?.wallets ?? []) as unknown[]).map((w) => String(w).trim()).filter(Boolean))];
+      const bad = wallets.filter((w) => !isAddress(w));
+      if (bad.length) throw new LocalApiError(422, `not a Solana address: ${bad.slice(0, 3).join(", ")}`);
+      if (wallets.length > MAX_WALLETS) throw new LocalApiError(422, `at most ${MAX_WALLETS} wallets in browser mode`);
+      s.watchlist = wallets;
+      s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "settings", text: `watchlist set to ${wallets.length} wallet(s)` });
+      pollWalletsSoon();
+      save();
+      void runNow();
+      return { wallets, from_environment: [] };
+    }
   }
   if (p === "/social/feed" || p === "/social/calls") return page([], url, "", `X data ${SERVER_ONLY} and X_BEARER_TOKEN`);
   if (p === "/social/accounts") {

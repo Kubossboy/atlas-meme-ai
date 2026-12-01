@@ -39,7 +39,19 @@ export const WEIGHTS = Object.freeze({
   token_safety: 0.2,
   market: 0.15,
   trading_activity: 0.15,
+  smart_money: 0.25,
 });
+
+/**
+ * Smart-money factor from watched wallets (browser mode, Helius). `smart` is
+ * { buyers, sellers } distinct wallets in the recent window, or undefined when
+ * no watched wallet touched the token: then the factor has no data (null).
+ */
+export function smartMoneyScore(smart) {
+  if (!smart || (!smart.buyers && !smart.sellers)) return null;
+  if (smart.buyers > 0) return clamp(60 + 15 * (smart.buyers - 1) - 15 * smart.sellers, 0, 100);
+  return clamp(40 - 10 * (smart.sellers - 1), 0, 100);
+}
 
 const BPS = 10000;
 export const usd = (x) => Math.round(x * 1e8) / 1e8;
@@ -138,7 +150,7 @@ export function activityScore(volume24h, liquidityUsd) {
   return Math.round(clamp(30 + 20 * Math.log2(1 + turnover), 0, 95) * 100) / 100;
 }
 
-export function scoreToken(token, regime, authorities = {}) {
+export function scoreToken(token, regime, authorities = {}, smart = undefined) {
   const risk = assessToken({
     mintAuthorityActive: authorities.mintAuthorityActive,
     freezeAuthorityActive: authorities.freezeAuthorityActive,
@@ -153,6 +165,7 @@ export function scoreToken(token, regime, authorities = {}) {
     token_safety: risk.safety,
     market,
     trading_activity: activityScore(token.volume24h, token.liquidityUsd),
+    smart_money: smartMoneyScore(smart),
   };
   let weighted = 0;
   let weightSum = 0;
@@ -180,6 +193,7 @@ export function scoreToken(token, regime, authorities = {}) {
   else if (score >= 70 && risk.safety >= 55) {
     action = "BUY";
     reasons.push("score, safety, and factors cleared the buy rule");
+    if (smart?.buyers) reasons.push(`${smart.buyers} watched wallet(s) bought recently`);
   } else if (score < 35) {
     action = "AVOID";
     reasons.push("score below 35");
@@ -560,7 +574,7 @@ export function runCycle(state, market, now) {
   const regime = marketRegime(state.solPrices.map((x) => x.price), tradeable);
   const signals = market.tokens
     .filter((t) => t.mint !== SOL_MINT)
-    .map((t) => scoreToken(t, regime, state.authorities[t.mint]))
+    .map((t) => scoreToken(t, regime, state.authorities[t.mint], market.smartMoney?.[t.mint]))
     .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
   state.lastSignals = signals.slice(0, 60).map((x) => ({ ...x, at: now }));
   state.lastRegime = { ...regime, at: now, tradeableTokenCount: tradeable };

@@ -1,7 +1,7 @@
 "use client";
 
 import { Settings as SettingsIcon } from "lucide-react";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 
 import { EmptyState, Loaded, Notice, PageHeader, Section, Status } from "@/components/atlas/ui";
 import { BotControls } from "@/components/atlas/widgets";
@@ -326,11 +326,114 @@ function Providers() {
             </TableBody>
           </Table>
           <p className="text-xs text-muted-foreground">
-            API keys are set only in the server&apos;s .env file (HELIUS_API_KEY, BIRDEYE_API_KEY, X_BEARER_TOKEN, JUPITER_API_KEY). The dashboard never accepts or shows them.
+            {browserMode ? "Browser mode: the Helius key is set above. " : ""}API keys are set only in the server&apos;s .env file (HELIUS_API_KEY, BIRDEYE_API_KEY, X_BEARER_TOKEN, JUPITER_API_KEY). The dashboard never accepts or shows them.
           </p>
         </div>
       )}
     </Loaded>
+  );
+}
+
+function HeliusKey() {
+  const [key, setKey] = useState("");
+  const [saved, setSaved] = useState<boolean | null>(null);
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    void import("@/lib/local/wallets.js").then(({ readKey }) => setSaved(Boolean(readKey())));
+  }, []);
+
+  async function test(value: string) {
+    const { testKey } = await import("@/lib/local/wallets.js");
+    const slot = await testKey(value);
+    return `Connected to Helius (slot ${slot.toLocaleString("en-US")}).`;
+  }
+
+  async function onSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value = key.trim();
+    if (!value) return;
+    setBusy(true);
+    try {
+      const text = await test(value);
+      const { writeKey } = await import("@/lib/local/wallets.js");
+      if (!writeKey(value)) throw new Error("this browser blocks storage; the key cannot be saved");
+      const { pollWalletsSoon, runNow } = await import("@/lib/local/runner");
+      pollWalletsSoon();
+      void runNow();
+      setKey("");
+      setSaved(true);
+      setMessage({ tone: "info", text: `${text} Key saved in this browser.` });
+    } catch (error) {
+      setMessage({ tone: "error", text: `Not saved: ${error instanceof Error ? error.message : "test failed"}` });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onTestSaved() {
+    setBusy(true);
+    try {
+      const { readKey } = await import("@/lib/local/wallets.js");
+      setMessage({ tone: "info", text: await test(readKey()) });
+    } catch (error) {
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : "test failed" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRemove() {
+    const { writeKey } = await import("@/lib/local/wallets.js");
+    writeKey("");
+    setSaved(false);
+    setMessage({ tone: "info", text: "Key removed from this browser." });
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">
+        Helius reads the transactions of the wallets in your watchlist. Get a free key at helius.dev (Dashboard, API Keys).
+        The key is stored only in this browser and sent only to Helius. It is not part of the account backup. Never paste a wallet
+        private key or seed phrase here.
+      </p>
+      <form onSubmit={onSave} className="flex flex-wrap items-end gap-2">
+        <div className="flex min-w-64 flex-1 flex-col gap-1">
+          <Label htmlFor="helius-key">Helius API key</Label>
+          <Input
+            id="helius-key"
+            type={show ? "text" : "password"}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={saved ? "A key is saved. Paste a new one to replace it." : "Paste your Helius API key"}
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+          />
+        </div>
+        <Button type="button" variant="outline" onClick={() => setShow((v) => !v)}>
+          {show ? "Hide" : "Show"}
+        </Button>
+        <Button type="submit" disabled={busy || !key.trim()}>
+          {busy ? "Testing" : "Test and save"}
+        </Button>
+      </form>
+      <div className="flex flex-wrap items-center gap-2">
+        <Status value={saved ? "configured" : "unavailable"} />
+        {saved ? (
+          <>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void onTestSaved()}>
+              Test connection
+            </Button>
+            <Button type="button" size="sm" variant="outline" className="text-loss" onClick={() => void onRemove()}>
+              Remove key
+            </Button>
+          </>
+        ) : null}
+      </div>
+      {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+    </div>
   );
 }
 
@@ -400,15 +503,29 @@ export default function SettingsPage() {
   const status = useApi<Overview>("/api/v1/system/status", 10000);
   return (
     <>
-      <PageHeader icon={SettingsIcon} title="Settings" description="Every change here is saved on the server, audited, and used by the worker on its next cycle." />
+      <PageHeader
+        icon={SettingsIcon}
+        title="Settings"
+        description={browserMode ? "Every change here is saved in this browser and used by the engine on its next cycle." : "Every change here is saved on the server, audited, and used by the worker on its next cycle."}
+      />
       <Section title="System controls">
         <Loaded resource={status}>{(body) => <BotControls bot={body.bot} onChange={status.reload} />}</Loaded>
       </Section>
       <Section title="Risk parameters">
         <RiskForm />
       </Section>
+      {browserMode ? (
+        <div id="helius" className="scroll-mt-4">
+          <Section title="Helius API key">
+            <HeliusKey />
+          </Section>
+        </div>
+      ) : null}
       <div id="watchlist" className="scroll-mt-4">
-        <Section title="Wallet watchlist">
+        <Section
+          title="Wallet watchlist"
+          description={browserMode ? "Up to 25 public addresses of traders to follow, e.g. from Kolscan, GMGN or Axiom profiles. Their buys feed the smart money factor." : undefined}
+        >
           <WatchlistEditor />
         </Section>
       </div>

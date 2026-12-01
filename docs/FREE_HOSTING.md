@@ -6,7 +6,16 @@ Návod krok za krokem, jak ATLAS provozovat **zdarma** a mít ho jako web dostup
 
 Otevři **https://kubossboy.github.io/atlas-meme-ai/** na mobilu nebo PC. Je to celý dashboard (12 stránek) a papírový bot běží přímo v prohlížeči. Na mobilu ho přidáš na plochu přes „Přidat na plochu“ / „Nainstalovat aplikaci“.
 
-Bot obchoduje jen když je stránka otevřená a účet má každé zařízení svůj (záloha je v Settings → Browser account). Stránky Smart Wallets a X Intelligence potřebují serverovou verzi. Pokud chceš bota, který běží nonstop i se zavřeným mobilem, pokračuj níž.
+Bot obchoduje jen když je stránka otevřená a účet má každé zařízení svůj (záloha je v Settings → Browser account). Stránka X Intelligence potřebuje serverovou verzi; Smart Wallets jedou s tvým Helius klíčem (níž). Pokud chceš bota, který běží nonstop i se zavřeným mobilem, pokračuj níž.
+
+### Walletky top traderů (Helius, zdarma)
+
+1. Na https://www.helius.dev si založ účet (plán Free) a v Dashboard → API Keys zkopíruj klíč.
+2. V dashboardu otevři **Settings → Helius API key**, vlož klíč a klikni **Test and save**. Klíč zůstane jen v tomhle prohlížeči a není v záloze účtu.
+3. Do **Wallet watchlist** vlož veřejné adresy traderů (z Kolscan, GMGN nebo profilu na Axiomu), každou na řádek, max 25. Nikdy tam nedávej privátní klíč ani seed.
+4. Stránka **Smart Wallets** ukáže jejich nákupy. Token, který koupili v posledních 6 hodinách, dostane ve skóre faktor smart money.
+
+Klíč neposílej do chatu ani nikam jinam.
 
 ## Jak to celé funguje (plná verze)
 

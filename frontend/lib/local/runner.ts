@@ -7,6 +7,7 @@
 
 import { fetchMarket } from "./data.js";
 import { DEFAULTS, newState, runCycle } from "./engine.js";
+import { pollWallets, readKey, smartMoney } from "./wallets.js";
 
 export type EngineState = ReturnType<typeof newState> & Record<string, unknown>;
 
@@ -61,21 +62,48 @@ export function runnerStatus() {
   return { busy, lastRunAt, lastError };
 }
 
+/** Forget wallet cursors so the next cycle polls every wallet right away. */
+export function pollWalletsSoon() {
+  const s = getState() as Record<string, unknown> & { walletTracking?: { cursors?: Record<string, unknown> } };
+  if (s.walletTracking?.cursors) {
+    for (const cursor of Object.values(s.walletTracking.cursors)) (cursor as { polledAt: number }).polledAt = 0;
+  }
+}
+
 export async function runNow(): Promise<void> {
   if (busy) return;
   busy = true;
   const s = getState();
   try {
-    const keep = (s.positions as { status: string; mint: string }[]).filter((p) => p.status === "open").map((p) => p.mint);
-    const market = await fetchMarket(keep, s.authorities as Record<string, unknown>);
+    // Watched wallets first (Helius), so tokens they just bought get priced and scored.
+    const tracking = ((s.walletTracking as Record<string, unknown> | undefined) ??= {});
+    const watchlist = (s.watchlist as string[] | undefined) ?? [];
+    let walletError: string | null = null;
+    try {
+      await pollWallets(readKey(), tracking, watchlist);
+    } catch (error) {
+      walletError = error instanceof Error ? error.message : "wallet poll failed";
+    }
+    const smart = smartMoney((tracking as { events?: unknown[] }).events ?? [], Date.now());
+    const smartMints = Object.entries(smart)
+      .filter(([, row]) => (row as { buyers: number }).buyers > 0)
+      .sort(([, a], [, b]) => ((b as { lastBuyAt: number }).lastBuyAt ?? 0) - ((a as { lastBuyAt: number }).lastBuyAt ?? 0))
+      .slice(0, 15)
+      .map(([mint]) => mint);
+    const open = (s.positions as { status: string; mint: string }[]).filter((p) => p.status === "open").map((p) => p.mint);
+    const market = await fetchMarket([...open, ...smartMints], s.authorities as Record<string, unknown>);
     const checkedAt = Date.now();
     s.providers = Object.fromEntries(
       Object.entries(market.providers as unknown as Record<string, string>).map(([id, value]) => [id, { status: value, checkedAt }]),
     );
-    runCycle(s, market, Date.now());
+    (s.providers as Record<string, unknown>).helius = {
+      status: walletError ? `unavailable: ${walletError}` : ((tracking as { status?: string }).status ?? "not checked yet"),
+      checkedAt,
+    };
+    runCycle(s, { ...market, smartMoney: smart }, Date.now());
     lastError = null;
     save();
-    emit("tokens", "signals", "paper_trades", "portfolio");
+    emit("tokens", "signals", "paper_trades", "portfolio", "wallets");
   } catch (error) {
     lastError = error instanceof Error ? error.message : "cycle failed";
   } finally {

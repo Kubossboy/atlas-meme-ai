@@ -123,8 +123,8 @@ export function Pnl({ value, children }: { value: string | number | null | undef
   return <span className={`font-mono tabular-nums ${color}`}>{children}</span>;
 }
 
-const GOOD = new Set(["ok", "live", "running", "filled", "BUY", "active", "TRADEABLE", "open", "enabled", "reliable", "approved"]);
-const BAD = new Set(["down", "disabled", "rejected", "AVOID", "SELL", "NO TRADE", "unavailable", "error", "stopped", "closed"]);
+const GOOD = new Set(["ok", "live", "running", "filled", "BUY", "active", "TRADEABLE", "open", "enabled", "reliable", "approved", "configured", "buy"]);
+const BAD = new Set(["down", "disabled", "rejected", "AVOID", "SELL", "NO TRADE", "unavailable", "error", "stopped", "closed", "sell"]);
 const WARN = new Set(["stale", "degraded", "paused", "WAIT", "partial", "warning", "insufficient", "connecting", "deferred", "not approved"]);
 
 /** Status pill: a colored dot plus the word, never color alone. */
