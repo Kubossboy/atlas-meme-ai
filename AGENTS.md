@@ -22,7 +22,8 @@ Current status: **All seven phases are in place.** Open work is in `docs/PROGRES
 
 ```
 frontend/                 Next.js 16 dashboard (port 43123). Pages in app/<route>/page.tsx,
-                          shell and widgets in components/atlas/, polling hook lib/use-api.ts
+                          shell and widgets in components/atlas/, polling hook lib/use-api.ts.
+                          lib/local/: browser mode engine + API for the GitHub Pages build
 backend/app/api/          FastAPI routes. Public /health. Versioned /api/v1 (v1.py, dashboard.py)
 backend/app/auth.py       Single-user session cookie, scrypt check, CSRF
 backend/app/safety.py     Paper-only and secret-material guards
@@ -34,7 +35,6 @@ backend/app/providers/    Adapter HTTP client plus one module per provider
 backend/app/collectors/   Celery jobs that persist observations
 backend/app/workers/      Celery app and heartbeat
 backend/alembic/          Migrations 0001_initial, 0002_domain, 0003_paper_ledger
-lite/                     ATLAS Lite: browser-only paper bot (engine.js, data.js, app.js), GitHub Pages
 scripts/                  backup.sh, restore.sh
 deploy/                   Caddyfile (host HTTPS), Caddyfile.local (Compose proxy on :8080)
 ```

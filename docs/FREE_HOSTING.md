@@ -2,11 +2,11 @@
 
 Návod krok za krokem, jak ATLAS provozovat **zdarma** a mít ho jako web dostupný z prohlížeče i z mobilu (jako aplikaci na ploše). Technické detaily jsou v [`DEPLOYMENT.md`](DEPLOYMENT.md).
 
-## Nejrychlejší cesta: ATLAS Lite (nic se neinstaluje)
+## Nejrychlejší cesta: dashboard v prohlížeči (nic se neinstaluje)
 
-Otevři **https://kubossboy.github.io/atlas-meme-ai/** na mobilu nebo PC. Bot začne obchodovat na papíře sám. Na mobilu ho přidáš na plochu přes „Přidat na plochu“.
+Otevři **https://kubossboy.github.io/atlas-meme-ai/** na mobilu nebo PC. Je to celý dashboard (12 stránek) a papírový bot běží přímo v prohlížeči. Na mobilu ho přidáš na plochu přes „Přidat na plochu“ / „Nainstalovat aplikaci“.
 
-Lite obchoduje jen když je stránka otevřená a účet má každé zařízení svůj. Pokud chceš bota, který běží nonstop i se zavřeným mobilem, pokračuj níž s plnou verzí.
+Bot obchoduje jen když je stránka otevřená a účet má každé zařízení svůj (záloha je v Settings → Browser account). Stránky Smart Wallets a X Intelligence potřebují serverovou verzi. Pokud chceš bota, který běží nonstop i se zavřeným mobilem, pokračuj níž.
 
 ## Jak to celé funguje (plná verze)
 

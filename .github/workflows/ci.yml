@@ -74,11 +74,17 @@ jobs:
       - name: Lint
         working-directory: frontend
         run: npm run lint
-      - name: ATLAS Lite engine tests
-        run: node --test lite/engine.test.mjs
+      - name: Browser engine tests
+        run: node --test frontend/lib/local/engine.test.mjs
       - name: Build
         working-directory: frontend
         run: npm run build
+      - name: Build browser mode (GitHub Pages)
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_ATLAS_MODE: browser
+          NEXT_PUBLIC_BASE_PATH: /atlas-meme-ai
+        run: npx next build
 
   e2e:
     # Full stack in a real browser against a database seeded with test fixtures.

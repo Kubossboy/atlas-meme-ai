@@ -1,5 +1,5 @@
-// ATLAS Lite engine: scoring, execution simulator, risk limits, exits, and the
-// paper ledger, ported from the backend (backend/app/intelligence and
+// ATLAS browser engine: scoring, execution simulator, risk limits, exits, and
+// the paper ledger, ported from the backend (backend/app/intelligence and
 // backend/app/paper). Pure functions over plain objects so they run in the
 // browser and in `node --test`. Paper only: nothing here can sign or send a
 // transaction, and it never asks for a wallet key.
@@ -263,14 +263,17 @@ export function simulateSell(quantity, quote, c) {
 export function newState(config = {}) {
   const c = { ...DEFAULTS, ...config };
   return {
-    version: 1,
+    version: 2,
     createdAt: null,
-    status: "running",
+    status: "stopped",
+    strategyEnabled: true,
     config: c,
     cash: c.startingCapital,
     startingCapital: c.startingCapital,
     positions: [],
     trades: [],
+    orders: [],
+    riskEvents: [],
     log: [],
     handled: {},
     solPrices: [],
@@ -278,7 +281,9 @@ export function newState(config = {}) {
     equityHistory: [],
     dayStart: null,
     lastSignals: [],
+    lastTokens: [],
     lastRegime: null,
+    providers: {},
     nextId: 1,
   };
 }
@@ -315,8 +320,22 @@ export function replayCash(state) {
 }
 
 function logEvent(state, now, kind, text) {
-  state.log.unshift({ at: now, kind, text });
+  state.log.unshift({ id: state.nextId++, at: now, kind, text });
   if (state.log.length > 300) state.log.length = 300;
+}
+
+function riskEvent(state, now, kind, reason, mint) {
+  const recent = state.riskEvents.find((e) => e.kind === kind && e.mint === mint && e.reason === reason && now - e.at < 3600e3);
+  if (recent) return;
+  state.riskEvents.unshift({ id: state.nextId++, at: now, kind, reason, mint: mint ?? null });
+  if (state.riskEvents.length > 300) state.riskEvents.length = 300;
+}
+
+function recordOrder(state, now, order) {
+  const row = { id: state.nextId++, createdAt: now, ...order };
+  state.orders.unshift(row);
+  if (state.orders.length > 500) state.orders.length = 500;
+  return row;
 }
 
 export function sizeEntry(state, mint) {
@@ -349,7 +368,21 @@ export function evaluateExit(p, price, now, c) {
   return null;
 }
 
-function applySell(state, p, fill, reason, now) {
+function applySell(state, p, fill, reason, now, quote) {
+  recordOrder(state, now, {
+    mint: p.mint,
+    symbol: p.symbol,
+    side: "sell",
+    reason,
+    status: fill.status,
+    positionId: p.id,
+    requestedNotional: null,
+    filledQuantity: fill.quantity,
+    averagePrice: fill.price,
+    quotePrice: quote?.priceUsd ?? null,
+    quoteAgeSeconds: quote?.ageSeconds ?? null,
+    failureReason: null,
+  });
   const released = fill.quantity >= p.quantity ? p.costBasis : usd((p.costBasis * fill.quantity) / p.quantity);
   const realized = usd(fill.notional - fill.fee - released);
   state.cash = usd(state.cash + fill.notional - fill.fee);
@@ -389,7 +422,7 @@ export function closePosition(state, positionId, quote, now, reason = "manual") 
   if (!p) return { ok: false, reason: "position is not open" };
   const fill = simulateSell(p.quantity, quote, state.config);
   if (fill.status === "rejected") return { ok: false, reason: fill.reason };
-  applySell(state, p, fill, reason, now);
+  applySell(state, p, fill, reason, now, quote);
   return { ok: true, closed: p.status === "closed" };
 }
 
@@ -397,13 +430,32 @@ function openPosition(state, signal, quote, now) {
   const c = state.config;
   const key = `${signal.mint}:${Math.floor(now / (c.entryCooldownMinutes * 60e3))}`;
   if (state.handled[key]) return { action: "already_handled" };
-  if (quote.liquidityUsd < c.minLiquidityUsd) return { action: "refused", reason: "liquidity below minimum" };
-  const sizing = sizeEntry(state, signal.mint);
-  if (!sizing.allowed) return { action: "refused", reason: sizing.reasons.join("; ") };
+  const problem = quoteProblem(quote, c) ?? (quote.liquidityUsd < c.minLiquidityUsd ? "liquidity below minimum" : null);
+  const sizing = problem ? { allowed: false, reasons: [problem] } : sizeEntry(state, signal.mint);
+  if (!sizing.allowed) {
+    const reason = sizing.reasons.join("; ");
+    riskEvent(state, now, "entry_refused", reason, signal.mint);
+    return { action: "refused", reason };
+  }
   const fill = simulateBuy(sizing.notional, quote, c);
   state.handled[key] = true;
+  const order = recordOrder(state, now, {
+    mint: signal.mint,
+    symbol: signal.symbol,
+    side: "buy",
+    reason: "entry",
+    status: fill.status,
+    positionId: null,
+    requestedNotional: sizing.notional,
+    filledQuantity: fill.quantity ?? 0,
+    averagePrice: fill.price ?? null,
+    quotePrice: quote.priceUsd,
+    quoteAgeSeconds: quote.ageSeconds,
+    failureReason: fill.status === "rejected" ? fill.reason : null,
+  });
   if (fill.status === "rejected") {
     logEvent(state, now, "risk", `buy ${signal.symbol ?? ""} rejected: ${fill.reason}`);
+    riskEvent(state, now, "entry_failed", `simulated fill rejected: ${fill.reason}`, signal.mint);
     return { action: "rejected", reason: fill.reason };
   }
   const entryPrice = fill.notional / fill.quantity;
@@ -431,6 +483,7 @@ function openPosition(state, signal, quote, now) {
     exitReason: null,
     score: signal.score,
   };
+  order.positionId = p.id;
   state.cash = usd(state.cash - fill.notional - fill.fee);
   state.positions.unshift(p);
   state.trades.unshift({
@@ -481,6 +534,7 @@ export function runCycle(state, market, now) {
       const quote = quoteFor(byMint.get(p.mint));
       const problem = quoteProblem(quote, c);
       if (problem) {
+        riskEvent(state, now, "exit_deferred", `cannot evaluate exits: ${problem}`, p.mint);
         exits.push({ id: p.id, action: "deferred", reason: problem });
         continue;
       }
@@ -493,10 +547,11 @@ export function runCycle(state, market, now) {
       const fill = simulateSell(qty, quote, c);
       if (fill.status === "rejected") {
         logEvent(state, now, "risk", `${decision.reason} sell rejected: ${fill.reason}`);
+        riskEvent(state, now, "exit_failed", `${decision.reason} sell rejected: ${fill.reason}`, p.mint);
         exits.push({ id: p.id, action: "rejected", reason: fill.reason });
         continue;
       }
-      applySell(state, p, fill, decision.reason, now);
+      applySell(state, p, fill, decision.reason, now, quote);
       exits.push({ id: p.id, action: decision.reason });
     }
   }
@@ -507,17 +562,37 @@ export function runCycle(state, market, now) {
     .filter((t) => t.mint !== SOL_MINT)
     .map((t) => scoreToken(t, regime, state.authorities[t.mint]))
     .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
-  state.lastSignals = signals.slice(0, 40);
-  state.lastRegime = regime;
+  state.lastSignals = signals.slice(0, 60).map((x) => ({ ...x, at: now }));
+  state.lastRegime = { ...regime, at: now, tradeableTokenCount: tradeable };
+  state.lastTokens = market.tokens
+    .filter((t) => t.mint !== SOL_MINT)
+    .slice(0, 80)
+    .map((t) => ({ ...t, signal: signals.find((x) => x.mint === t.mint) ?? null }));
 
   const entries = [];
-  if (state.status === "running") {
+  const preBook = portfolio(state);
+  const lossLimit = preBook.dayStartEquity > 0 && preBook.dailyPnl <= -preBook.dayStartEquity * c.dailyLossLimitPct;
+  if (state.status === "running" && lossLimit) {
+    riskEvent(state, now, "daily_loss_limit", "daily loss limit reached; new entries disabled until the next UTC day", null);
+  }
+  if (state.status === "running" && state.strategyEnabled !== false && !lossLimit) {
     for (const s of signals.filter((x) => x.action === "BUY")) {
       entries.push({ mint: s.mint, ...openPosition(state, s, quoteFor(byMint.get(s.mint)), now) });
     }
   }
   const book = portfolio(state);
-  state.equityHistory.push({ at: now, equity: book.equity });
+  state.equityHistory.push({
+    at: now,
+    equity: book.equity,
+    cash: book.cash,
+    positionsValue: book.positionsValue,
+    realized: book.realized,
+    unrealized: book.unrealized,
+    fees: book.fees,
+    dailyPnl: book.dailyPnl,
+    drawdownPct: book.drawdownPct,
+    openPositions: book.openPositions,
+  });
   if (state.equityHistory.length > 2000) state.equityHistory = state.equityHistory.filter((_, i) => i % 2 === 0);
   return { exits, entries, regime, signals, book };
 }

@@ -6,14 +6,16 @@ The product spec is [`docs/MASTER_SPEC.md`](docs/MASTER_SPEC.md). What is alread
 
 **Status: all seven phases complete. Paper trading only; there is no live trading path.**
 
-## ATLAS Lite (no server)
+## Browser dashboard (no server)
 
-**https://kubossboy.github.io/atlas-meme-ai/** runs a smaller paper bot entirely in the browser: open it, press start, install it on the phone home screen. Code in [`lite/`](lite/), published to the `gh-pages` branch by `.github/workflows/lite-pages.yml`.
+**https://kubossboy.github.io/atlas-meme-ai/** is the full twelve-page dashboard, built in browser mode: the paper engine runs in the visitor's browser every minute while the page is open, so nothing has to be installed. Install it on a phone with "Add to Home Screen".
 
-- Same simulator, risk limits, and exits as the full app (ported to `lite/engine.js`, tested in `lite/engine.test.mjs`).
-- Data: DexScreener (prices, liquidity, volume) and Jupiter (SOL price and token audit: mint and freeze authority, top-holder share), both straight from the browser.
-- Factors: momentum, safety, market regime, and trading activity (volume relative to pool depth) instead of the full app's wallet and X factors. The BUY rule is the same (score 70, confidence 0.6, safety 55, tradeable market, no 100% 24h run-up).
-- **Limits:** it trades only while the page is open, and the account lives in that browser's storage (each device has its own; export and import are in Settings). The full app below runs 24/7.
+- The pages are the same Next.js app. `NEXT_PUBLIC_ATLAS_MODE=browser` routes `/api/v1` calls to `frontend/lib/local/server.ts`, which answers in the backend's shapes from `frontend/lib/local/engine.js` (simulator, risk limits, exits, regime, safety; tested in `engine.test.mjs`) and `data.js` (DexScreener, Jupiter price and token audit).
+- Factors: momentum, safety, market regime, and trading activity (volume ÷ liquidity) instead of the server's wallet and X factors. The BUY rule is unchanged.
+- **Limits:** it trades only while a tab is open; the account lives in that browser (backup and restore in Settings); wallet and X pages show "needs the server version".
+- `.github/workflows/pages.yml` builds and publishes it to `gh-pages` from `main`.
+
+The server version below runs 24/7.
 
 ## Quick start
 

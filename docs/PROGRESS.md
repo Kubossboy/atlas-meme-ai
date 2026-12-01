@@ -121,18 +121,20 @@ Verified on 2026-12-01: **79 passed** (`cd backend && .venv/bin/pytest`). In Doc
 
 Verified on 2026-12-01: **81 passed** (backend). Lint and build passed. With Postgres, Redis, API, worker, and the proxy in Docker and the dashboard built for same origin, a Pixel 7 emulation signed in through `http://127.0.0.1:8080`, every API call went to that origin, the WebSocket connected, Chrome reported no installability errors, and nothing overflowed horizontally. Not verified here: the Cloudflare tunnel itself (the sandbox's DNS blocks `api.trycloudflare.com`), and the frontend Docker image (the sandbox proxy broke `npm ci` inside the build; the CI `compose` job builds it).
 
-## ATLAS Lite (browser-only, GitHub Pages)
+## Browser dashboard on GitHub Pages
 
-The owner wanted something that works with no setup. ATLAS Lite (`lite/`) is a static app at https://kubossboy.github.io/atlas-meme-ai/ that runs the paper bot in the browser every 60 seconds while the page is open.
+The owner wanted the full dashboard without running a server. https://kubossboy.github.io/atlas-meme-ai/ now serves the twelve-page Next.js dashboard as a static export (`NEXT_PUBLIC_ATLAS_MODE=browser`, `NEXT_PUBLIC_BASE_PATH=/atlas-meme-ai`). A first, simpler standalone page ("ATLAS Lite", `lite/`) was replaced by it the same day.
 
-- `lite/engine.js` ports the backend simulator, sizing, risk limits, exits, regime, and token safety; `lite/data.js` reads DexScreener and Jupiter (price v3, tokens v2 audit). The public Solana RPC refuses browser requests (403 for any web Origin), so mint and freeze authority come from Jupiter's token audit, which also supplies the top-holder share the full app does not have yet.
-- Factors: momentum 0.20, safety 0.20, market 0.15, trading activity 0.15 (volume ÷ liquidity). With all four, confidence is 0.70, so the unchanged BUY rule can be met without wallet or X data.
-- Account in `localStorage` (export/import JSON, reset with typed confirmation). Installable PWA. Czech UI. All provider text is rendered as text, not HTML.
-- `lite-pages.yml` tests and publishes `lite/` to `gh-pages` on pushes to `main`; CI runs the Lite tests too. The first publish was pushed by hand from this branch, and GitHub's `pages-build-deployment` run succeeded.
+- `frontend/lib/local/engine.js`: the backend's simulator, sizing, risk limits, exits, regime, and safety in JavaScript, plus an order book, risk events, the last token list, and a full equity history. `data.js`: DexScreener and Jupiter (price v3, tokens v2 audit for mint/freeze authority and top-holder share; the public Solana RPC refuses browser requests).
+- `frontend/lib/local/server.ts`: answers the dashboard's `/api/v1` routes in the backend's shapes. Wallet, X, and watchlist routes answer "needs the server version". `POST /execution/orders` answers 403.
+- `frontend/lib/local/runner.ts`: one cycle per minute while a tab is open, account in `localStorage`, the same `atlas:<channel>` refresh events as the WebSocket.
+- No sign-in in browser mode (the account lives in the browser). Settings adds backup, restore, and reset (typed `RESET`) for the browser account.
+- Factors: momentum 0.20, safety 0.20, market 0.15, trading activity 0.15; unchanged BUY rule.
+- `pages.yml` tests the engine, builds the export, and publishes it to `gh-pages` from `main`. CI also builds browser mode.
 
-Verified on 2026-12-01: 9 Lite engine tests pass. In Chromium (Pixel 7 emulation) against live DexScreener and Jupiter data, two cycles produced 40 signals (1 BUY, 7 AVOID, 32 WAIT), a tradeable neutral regime, and one paper position of $33.09 (1% risk at a 15% stop), with no page errors, no horizontal overflow, and no installability errors. The published github.io page could not be opened from the build sandbox (its network blocks github.io).
+Verified on 2026-12-01: 10 engine tests pass. The export, served under `/atlas-meme-ai/`, loaded all twelve pages in Chromium against live DexScreener and Jupiter data with no page errors (37 tokens scored, regime neutral and tradeable, no BUY at that moment). With a seeded account, the trades, portfolio, and performance pages showed the fills, equity chart, and statistics, and closing a position from the trades page sold it and recorded the fill. GitHub's `pages-build-deployment` run succeeded. The published URL itself could not be opened from the build sandbox.
 
-Limits: it trades only while the page is open (phones suspend background tabs), and each browser has its own account.
+Limits: trades only while a tab is open (phones pause background tabs); each browser keeps its own account; wallet and X intelligence need the server.
 
 ## Known limitations
 

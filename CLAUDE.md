@@ -30,7 +30,7 @@ A private Solana memecoin intelligence app with paper trading only. All seven ph
 - `backend/app/intelligence/` — wallet performance, token risk, market regime, social extraction, signal scores.
 - `backend/app/collectors/` — Celery jobs and Postgres persistence.
 - `backend/app/paper/` — paper ledger, execution simulator, risk limits, exits, and the 60-second cycle.
-- `lite/` — ATLAS Lite, a browser-only paper bot published to GitHub Pages (https://kubossboy.github.io/atlas-meme-ai/). Keep its rules in step with `backend/app/paper` and `backend/app/intelligence`; test with `node --test lite/engine.test.mjs`.
+- `frontend/lib/local/` — browser mode: the engine and an in-browser `/api/v1` used by the GitHub Pages build (https://kubossboy.github.io/atlas-meme-ai/, `NEXT_PUBLIC_ATLAS_MODE=browser`). Keep `engine.js` in step with `backend/app/paper` and `backend/app/intelligence`; test with `node --test frontend/lib/local/engine.test.mjs`.
 - `backend/app/modules/catalog.py` — the eleven spec modules.
 - `backend/alembic/versions/` — schema. Add a new revision; do not rewrite shipped ones.
 

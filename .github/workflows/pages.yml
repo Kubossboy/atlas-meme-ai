@@ -1,0 +1,49 @@
+name: pages
+
+# Builds the full dashboard in browser mode (the engine runs in the visitor's
+# browser, no server) and publishes it to the gh-pages branch, which GitHub
+# Pages serves at https://<owner>.github.io/<repo>/. No secrets involved.
+
+on:
+  push:
+    branches: [main]
+    paths: ["frontend/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Test the browser engine
+        run: node --test frontend/lib/local/engine.test.mjs
+      - name: Build static dashboard
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_ATLAS_MODE: browser
+          NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
+        run: |
+          npm ci
+          npx next build
+      - name: Publish to gh-pages
+        run: |
+          cd frontend/out
+          touch .nojekyll   # keep the _next/ folder (Jekyll would drop it)
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Publish dashboard from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" gh-pages

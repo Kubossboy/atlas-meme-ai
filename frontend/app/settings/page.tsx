@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { browserMode } from "@/lib/api";
 import { mutate, useApi } from "@/lib/use-api";
 import type { Overview, PaperSettings, SocialAccount } from "@/lib/types";
 
@@ -83,8 +84,9 @@ function RiskForm() {
   const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
   const [pending, setPending] = useState(false);
   const values: Record<string, string> = {};
+  const shown = (fields: FieldSpec[]) => fields.filter((field) => settings.data?.settings[field.key] !== undefined);
   for (const group of GROUPS) {
-    for (const field of group.fields) {
+    for (const field of shown(group.fields)) {
       values[field.key] = edits[field.key] ?? toDisplay(settings.data?.settings[field.key], field.unit);
     }
   }
@@ -96,7 +98,7 @@ function RiskForm() {
     }
     const changed: Record<string, string | number> = {};
     for (const group of GROUPS) {
-      for (const field of group.fields) {
+      for (const field of shown(group.fields)) {
         const original = toDisplay(settings.data.settings[field.key], field.unit);
         if (values[field.key] !== original) {
           if (values[field.key].trim() === "" || !Number.isFinite(Number(values[field.key]))) {
@@ -130,7 +132,7 @@ function RiskForm() {
             <fieldset key={group.title} className="flex flex-col gap-3">
               <legend className="mb-2 text-sm font-medium">{group.title}</legend>
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {group.fields.map((field) => (
+                {shown(group.fields).map((field) => (
                   <div key={field.key} className="flex flex-col gap-1">
                     <Label htmlFor={field.key}>
                       {field.label} {SUFFIX[field.unit] ? <span className="text-muted-foreground">({SUFFIX[field.unit]})</span> : null}
@@ -331,6 +333,68 @@ function Providers() {
   );
 }
 
+function BrowserAccount() {
+  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+
+  async function exportAccount() {
+    const { getState } = await import("@/lib/local/runner");
+    const blob = new Blob([JSON.stringify(getState(), null, 2)], { type: "application/json" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `atlas-account-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+
+  async function importAccount(file: File | undefined) {
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (parsed?.version !== 2 || !Array.isArray(parsed.positions)) throw new Error("this is not an ATLAS account backup");
+      if (!window.confirm("Replace the account in this browser with the backup?")) return;
+      const { replaceState } = await import("@/lib/local/runner");
+      replaceState(parsed);
+      setMessage({ tone: "info", text: "Backup restored." });
+      window.dispatchEvent(new CustomEvent("atlas:portfolio"));
+      window.dispatchEvent(new CustomEvent("atlas:paper_trades"));
+    } catch (error) {
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : "Import failed" });
+    }
+  }
+
+  async function reset() {
+    if (window.prompt("Reset deletes every paper trade in this browser and starts again at $500. Type RESET to confirm.") !== "RESET") {
+      return;
+    }
+    const { resetBrowserAccount } = await import("@/lib/local/server");
+    resetBrowserAccount();
+    setMessage({ tone: "info", text: "Account reset to the starting capital." });
+    window.dispatchEvent(new CustomEvent("atlas:portfolio"));
+    window.dispatchEvent(new CustomEvent("atlas:paper_trades"));
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">
+        The account lives in this browser only. A phone and a computer each keep their own. Move it with a backup file.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" onClick={() => void exportAccount()}>
+          Download backup
+        </Button>
+        <label className="inline-flex h-8 cursor-pointer items-center rounded-lg border border-border px-2.5 text-sm">
+          Restore backup
+          <input type="file" accept="application/json" className="sr-only" onChange={(e) => void importAccount(e.target.files?.[0])} />
+        </label>
+        <Button type="button" variant="outline" className="text-loss" onClick={() => void reset()}>
+          Reset account
+        </Button>
+      </div>
+      {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const status = useApi<Overview>("/api/v1/system/status", 10000);
   return (
@@ -360,6 +424,11 @@ export default function SettingsPage() {
           Enable or disable strategies and inspect their versions in the <a href="/strategies" className="underline">Strategy Lab</a>.
         </p>
       </Section>
+      {browserMode ? (
+        <Section title="Browser account">
+          <BrowserAccount />
+        </Section>
+      ) : null}
       <Section title="Notification preferences">
         <p className="text-sm text-muted-foreground">Not implemented yet. No email, push, or chat notifier is configured on the server.</p>
       </Section>

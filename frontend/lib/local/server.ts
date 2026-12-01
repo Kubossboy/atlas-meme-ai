@@ -1,0 +1,600 @@
+"use client";
+
+// Browser mode API. Answers the same /api/v1 routes as the FastAPI backend,
+// in the same shapes, from the in-browser engine. Features that need a server
+// (wallet history, X, Helius) answer "unavailable" exactly like the backend
+// does without credentials. Nothing here can sign or submit a transaction.
+
+import { DEFAULTS, WEIGHTS, closePosition, portfolio, replayCash, validateConfig } from "./engine.js";
+import { getState, replaceState, runNow, runnerStatus, save } from "./runner";
+
+export class LocalApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Any = any;
+
+const SERVER_ONLY = "needs the server version (see docs/FREE_HOSTING.md)";
+const STRATEGY_NAME = "browser-multi-factor";
+const str = (x: unknown) => (x == null || (typeof x === "number" && !Number.isFinite(x)) ? null : String(x));
+const iso = (ms: unknown) => (typeof ms === "number" ? new Date(ms).toISOString() : null);
+
+// snake_case API names <-> engine config names
+const SETTINGS: Record<string, string> = {
+  starting_capital_usd: "startingCapital",
+  risk_per_trade_pct: "riskPerTradePct",
+  max_risk_per_trade_pct: "maxRiskPerTradePct",
+  max_portfolio_exposure_pct: "maxPortfolioExposurePct",
+  max_open_positions: "maxOpenPositions",
+  max_position_pct: "maxPositionPct",
+  daily_loss_limit_pct: "dailyLossLimitPct",
+  min_order_usd: "minOrderUsd",
+  min_liquidity_usd: "minLiquidityUsd",
+  stop_loss_pct: "stopLossPct",
+  partial_take_profit_pct: "partialTakeProfitPct",
+  partial_take_profit_fraction: "partialTakeProfitFraction",
+  take_profit_pct: "takeProfitPct",
+  trailing_stop_pct: "trailingStopPct",
+  max_holding_hours: "maxHoldingHours",
+  max_quote_age_seconds: "maxQuoteAgeSeconds",
+  base_slippage_bps: "baseSlippageBps",
+  latency_ms: "latencyMs",
+  latency_drift_bps_per_second: "latencyDriftBpsPerSecond",
+  max_price_impact_pct: "maxPriceImpactPct",
+  swap_fee_bps: "swapFeeBps",
+  network_fee_usd: "networkFeeUsd",
+  priority_fee_usd: "priorityFeeUsd",
+};
+const INT_SETTINGS = new Set(["max_open_positions", "max_holding_hours", "max_quote_age_seconds", "latency_ms"]);
+
+function publicSettings(config: Any) {
+  return Object.fromEntries(
+    Object.entries(SETTINGS).map(([api, key]) => [api, INT_SETTINGS.has(api) ? config[key] : String(config[key])]),
+  );
+}
+
+function page<T>(items: T[], url: URL, detailOk: string, detailEmpty: string) {
+  const pageNo = Math.max(1, Number(url.searchParams.get("page") ?? 1));
+  const size = Math.min(100, Math.max(1, Number(url.searchParams.get("page_size") ?? 50)));
+  const slice = items.slice((pageNo - 1) * size, pageNo * size);
+  return {
+    items: slice,
+    page: pageNo,
+    page_size: size,
+    total: items.length,
+    status: slice.length ? "ok" : "unavailable",
+    detail: slice.length ? detailOk : detailEmpty,
+  };
+}
+
+function botPayload(s: Any) {
+  const engines: Record<string, string> = {
+    running: "paper entries and exits",
+    paused: "exits only; no new entries",
+    stopped: "marking only; no paper orders",
+  };
+  return {
+    state: s.status,
+    engines: engines[s.status] ?? engines.stopped,
+    detail: "Browser mode: the engine runs every 60 seconds while a dashboard tab is open. Fills are simulated; nothing is signed.",
+  };
+}
+
+function health(s: Any) {
+  const { lastRunAt, lastError, busy } = runnerStatus();
+  const age = lastRunAt ? Math.round((Date.now() - lastRunAt) / 1000) : null;
+  const workerOk = busy || (age !== null && age < 150);
+  return {
+    service: "atlas-meme-ai",
+    phase: 7,
+    version: "browser",
+    execution_mode: "paper",
+    paper_only: true,
+    live_trading_enabled: false,
+    status: workerOk && !lastError ? "ok" : "degraded",
+    checks: {
+      database: { status: "ok", detail: "this browser's storage" },
+      redis: { status: "ok", detail: "not used in browser mode" },
+      worker: {
+        status: workerOk ? "ok" : "stale",
+        detail: lastError ? `last cycle failed: ${lastError}` : "engine runs in this tab",
+        last_heartbeat: iso(lastRunAt),
+        age_seconds: age ?? undefined,
+      },
+    },
+    time: new Date().toISOString(),
+    _cycles: (s.equityHistory as Any[]).length,
+  };
+}
+
+const PROVIDERS: { id: string; kind: string; key: string }[] = [
+  { id: "dexscreener", kind: "market", key: "dexscreener" },
+  { id: "jupiter", kind: "price", key: "sol_price" },
+  { id: "jupiter_audit", kind: "token audit", key: "token_audit" },
+];
+
+function providerRows(s: Any) {
+  const rows = PROVIDERS.map((p) => {
+    const raw: string | undefined = s.providers?.[p.key]?.status;
+    const live = typeof raw === "string" && raw.startsWith("live");
+    return { id: p.id, kind: p.kind, status: raw ? (live ? "live" : "unavailable") : "unavailable", detail: raw ?? "not checked yet" };
+  });
+  for (const id of ["solana_rpc", "helius", "birdeye", "x"]) {
+    rows.push({ id, kind: "server only", status: "unavailable", detail: SERVER_ONLY });
+  }
+  return rows;
+}
+
+function modules(s: Any) {
+  const live = (id: string, name: string, detail: string) => ({ id, name, status: "live", detail });
+  const off = (id: string, name: string) => ({ id, name, status: "unavailable", detail: SERVER_ONLY });
+  return [
+    live("data_collection", "Data Collection Engine", `${s.lastTokens.length} tokens in the last pass`),
+    off("smart_wallet_intelligence", "Smart Wallet Intelligence"),
+    off("social_intelligence", "X / Social Intelligence"),
+    live("token_discovery", "Token Discovery Engine", "DexScreener profiles and boosts"),
+    live("onchain_analytics", "On-chain Analytics", "Jupiter token audit: mint, freeze, top holders"),
+    live("ai_decision", "AI Decision Engine", `${s.lastSignals.length} scored signals`),
+    live("risk_management", "Risk Management Engine", "entry limits and exits"),
+    live("paper_execution", "Paper Trading Execution Engine", `${s.orders.length} simulated orders`),
+    live("portfolio_analytics", "Portfolio and Performance Analytics", `${s.equityHistory.length} snapshots`),
+    live("web_dashboard", "Web Dashboard", "browser mode"),
+    live("monitoring", "Monitoring and Administration", "activity log and provider status"),
+  ];
+}
+
+function positionRow(s: Any, p: Any) {
+  const mark = p.lastPrice ?? p.entryPrice;
+  const value = mark == null ? null : p.quantity * mark;
+  const slippage = (s.trades as Any[]).filter((t) => t.positionId === p.id).reduce((a, t) => a + (t.slippage ?? 0), 0);
+  return {
+    id: p.id,
+    mint: p.mint,
+    symbol: p.symbol,
+    status: p.status,
+    quantity: str(p.quantity),
+    initial_quantity: str(p.initialQuantity),
+    entry_price: str(p.entryPrice),
+    last_price: str(p.lastPrice),
+    last_marked_at: iso(p.lastMarkedAt),
+    market_value_usd: str(value),
+    cost_basis_usd: str(p.costBasis),
+    unrealized_pnl_usd: p.status === "open" && value != null ? str(value - p.costBasis) : null,
+    realized_pnl_usd: str(p.realized),
+    fees_usd: str(p.fees),
+    slippage_usd: str(slippage),
+    stop_price: str(p.stopPrice),
+    partial_take_profit_price: str(p.partialTakeProfitPrice),
+    take_profit_price: str(p.takeProfitPrice),
+    trailing_stop_pct: str(p.trailingPct),
+    high_water_price: str(p.highWater),
+    partial_taken: p.partialTaken,
+    exit_reason: p.exitReason,
+    signal_id: null,
+    opened_at: iso(p.openedAt),
+    closed_at: iso(p.closedAt),
+  };
+}
+
+function signalRow(sig: Any, index: number) {
+  const at = sig.at ?? Date.now();
+  return {
+    id: Math.floor(at / 1000) * 100 + index,
+    mint: sig.mint,
+    symbol: sig.symbol,
+    action: sig.action,
+    created_at: iso(at),
+    scores: {
+      score: sig.score,
+      confidence: sig.confidence,
+      risk_score: sig.safety == null ? null : Math.round((100 - sig.safety) * 100) / 100,
+      reasons: sig.reasons,
+      factors: sig.factors.map((f: Any) => ({ ...f, note: f.used ? "" : "no data" })),
+      missing_factors: sig.factors.filter((f: Any) => !f.used).map((f: Any) => f.factor),
+    },
+    evidence: {
+      confirmed_facts: sig.risk?.confirmed ?? [],
+      risk_indicators: sig.risk?.indicators ?? [],
+      unknown: sig.risk?.unknown ?? [],
+    },
+  };
+}
+
+function tradeStats(realized: number[], capital: number) {
+  const wins = realized.filter((x) => x > 0);
+  const losses = realized.filter((x) => x <= 0);
+  const gp = wins.reduce((a, b) => a + b, 0);
+  const gl = -losses.reduce((a, b) => a + b, 0);
+  const total = realized.reduce((a, b) => a + b, 0);
+  return {
+    closed_trades: realized.length,
+    wins: wins.length,
+    losses: losses.length,
+    win_rate: realized.length ? String(wins.length / realized.length) : null,
+    total_realized_pnl: String(total),
+    roi: capital > 0 ? String(total / capital) : null,
+    profit_factor: gl > 0 ? String(gp / gl) : null,
+    average_win: wins.length ? String(gp / wins.length) : null,
+    average_loss: losses.length ? String(-gl / losses.length) : null,
+  };
+}
+
+function maxDrawdown(series: number[]) {
+  if (!series.length) return null;
+  let peak = series[0];
+  let worst = 0;
+  for (const v of series) {
+    peak = Math.max(peak, v);
+    if (peak > 0) worst = Math.max(worst, (peak - v) / peak);
+  }
+  return worst;
+}
+
+function freshQuote(s: Any, mint: string) {
+  const t = (s.lastTokens as Any[]).find((x) => x.mint === mint);
+  if (!t) return null;
+  return { priceUsd: t.priceUsd, liquidityUsd: t.liquidityUsd, ageSeconds: (Date.now() - t.observedAt) / 1000 };
+}
+
+function emit(...channels: string[]) {
+  for (const c of channels) window.dispatchEvent(new CustomEvent(`atlas:${c}`));
+}
+
+export async function localApi(method: string, path: string, body: unknown): Promise<unknown> {
+  const s = getState() as Any;
+  const url = new URL(path, "http://browser.local");
+  const p = url.pathname.replace(/^\/api\/v1/, "");
+  const m = method.toUpperCase();
+
+  // auth: the account lives in this browser, so there is nothing to sign in to
+  if (p === "/auth/session") return { authenticated: true, username: "this browser" };
+  if (p === "/auth/csrf") return { csrf_token: "browser" };
+  if (p === "/auth/logout" || p === "/auth/login") return { authenticated: true, username: "this browser" };
+
+  if (p === "/system/status") {
+    return {
+      username: "this browser",
+      health: health(s),
+      modules: modules(s),
+      providers: providerRows(s),
+      execution: {
+        mode: "paper",
+        live_submission: "disabled",
+        signing: "disabled",
+        paper_ledger: "active",
+        detail: "Paper ledger in this browser. Live order submission and transaction signing do not exist.",
+      },
+      bot: botPayload(s),
+      retention: { status: "ok", detail: "browser mode keeps the last 300 events and 500 orders" },
+    };
+  }
+  const control = p.match(/^\/system\/(start|pause|stop)$/);
+  if (control && m === "POST") {
+    s.status = { start: "running", pause: "paused", stop: "stopped" }[control[1] as "start"];
+    s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "control", text: `bot ${s.status}` });
+    save();
+    if (s.status === "running") void runNow();
+    emit("portfolio");
+    return botPayload(s);
+  }
+  if (p === "/execution/orders") {
+    throw new LocalApiError(403, "Live order submission is forbidden. ATLAS MEME AI is paper-only and has no signing or submission path.");
+  }
+
+  if (p === "/portfolio") {
+    const b = portfolio(s);
+    const peak = Math.max(s.startingCapital, b.equity, ...s.equityHistory.map((h: Any) => h.equity));
+    return {
+      status: "ok",
+      detail: "paper ledger in this browser; positions marked at the latest observation",
+      cash: str(b.cash),
+      equity: str(b.equity),
+      positions_value: str(b.positionsValue),
+      realized_pnl: str(b.realized),
+      unrealized_pnl: str(b.unrealized),
+      fees: str(b.fees),
+      slippage: str(s.trades.reduce((a: number, t: Any) => a + (t.slippage ?? 0), 0)),
+      exposure_pct: str(b.exposurePct),
+      open_positions: b.openPositions,
+      daily_pnl: str(b.dailyPnl),
+      peak_equity: str(peak),
+      drawdown_pct: str(b.drawdownPct),
+      starting_capital: str(s.startingCapital),
+      snapshots: s.equityHistory.length,
+      ledger_check: Math.abs(s.cash - replayCash(s)) < 1e-6 ? "ok" : "mismatch",
+      limits: publicSettings(s.config),
+    };
+  }
+  if (p === "/portfolio/history") {
+    const items = [...s.equityHistory].reverse().map((h: Any) => ({
+      captured_at: iso(h.at),
+      cash: str(h.cash),
+      equity: str(h.equity),
+      positions_value: str(h.positionsValue),
+      realized_pnl: str(h.realized),
+      unrealized_pnl: str(h.unrealized),
+      fees: str(h.fees),
+      daily_pnl: str(h.dailyPnl),
+      drawdown_pct: str(h.drawdownPct),
+      open_positions: h.openPositions ?? null,
+    }));
+    return page(items, url, "portfolio snapshots", "no portfolio snapshot yet");
+  }
+  if (p === "/positions") {
+    const status = url.searchParams.get("status") ?? "open";
+    if (!["open", "closed", "all"].includes(status)) throw new LocalApiError(422, "status must be open, closed, or all");
+    const rows = (s.positions as Any[]).filter((x) => status === "all" || x.status === status).map((x) => positionRow(s, x));
+    return page(rows, url, `${status} paper positions`, `no ${status} paper position`);
+  }
+  const closeMatch = p.match(/^\/paper\/positions\/(\d+)\/close$/);
+  if (closeMatch && m === "POST") {
+    const id = Number(closeMatch[1]);
+    const position = (s.positions as Any[]).find((x) => x.id === id);
+    if (!position) throw new LocalApiError(404, "position not found");
+    if (position.status !== "open") return { position_id: id, action: "already_closed" };
+    const quote = freshQuote(s, position.mint);
+    if (!quote) throw new LocalApiError(409, "cannot close now: no fresh price for this token; wait for the next cycle");
+    const result = closePosition(s, id, quote, Date.now());
+    if (!result.ok) throw new LocalApiError(409, `cannot close now: ${result.reason}`);
+    save();
+    emit("paper_trades", "portfolio");
+    return { position_id: id, action: "manual", closed: result.closed };
+  }
+  if (p === "/trades") {
+    const rows = (s.trades as Any[]).map((t) => ({
+      id: t.id,
+      order_id: null,
+      position_id: t.positionId,
+      mint: t.mint,
+      symbol: t.symbol,
+      side: t.side,
+      reason: t.reason,
+      price: str(t.price),
+      quantity: str(t.quantity),
+      notional_usd: str(t.notional),
+      fee_usd: str(t.fee),
+      slippage_usd: str(t.slippage),
+      realized_pnl_usd: str(t.realized),
+      executed_at: iso(t.at),
+    }));
+    return page(rows, url, "simulated paper fills", "no paper trade yet");
+  }
+  if (p === "/paper/orders") {
+    const rows = (s.orders as Any[]).map((o) => ({
+      id: o.id,
+      mint: o.mint,
+      symbol: o.symbol,
+      side: o.side,
+      reason: o.reason,
+      status: o.status,
+      signal_id: null,
+      position_id: o.positionId,
+      requested_notional_usd: str(o.requestedNotional),
+      filled_quantity: str(o.filledQuantity),
+      average_price: str(o.averagePrice),
+      quote_price: str(o.quotePrice),
+      quote_age_seconds: str(o.quoteAgeSeconds),
+      failure_reason: o.failureReason,
+      created_at: iso(o.createdAt),
+    }));
+    return page(rows, url, "simulated paper orders", "no paper order yet");
+  }
+  if (p === "/risk/events") {
+    const rows = (s.riskEvents as Any[]).map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      reason: e.mint ? `${e.reason} (${e.mint.slice(0, 4)}…)` : e.reason,
+      signal_id: null,
+      token_id: null,
+      created_at: iso(e.at),
+    }));
+    return page(rows, url, "risk decisions", "no risk event yet");
+  }
+  if (p === "/paper/settings") {
+    if (m === "GET") return { settings: publicSettings(s.config), defaults: publicSettings(DEFAULTS) };
+    if (m === "PUT") {
+      const changes = (body ?? {}) as Record<string, unknown>;
+      const next = { ...s.config };
+      for (const [api, value] of Object.entries(changes)) {
+        const key = SETTINGS[api];
+        if (!key) throw new LocalApiError(422, `${api}: unknown setting`);
+        if (api === "starting_capital_usd" && s.trades.length) {
+          throw new LocalApiError(409, "starting capital is fixed once the ledger has trades");
+        }
+        next[key] = Number(value);
+      }
+      const camelToSnake = Object.fromEntries(Object.entries(SETTINGS).map(([a, k]) => [k, a]));
+      const problems = validateConfig(next).map((text: string) => text.replace(/[a-zA-Z]+/g, (w) => camelToSnake[w] ?? w));
+      if (problems.length) throw new LocalApiError(422, problems.join("; "));
+      s.config = next;
+      if ("starting_capital_usd" in changes) {
+        s.startingCapital = next.startingCapital;
+        s.cash = next.startingCapital;
+      }
+      save();
+      return { settings: publicSettings(s.config) };
+    }
+  }
+
+  if (p === "/tokens") {
+    const rows = (s.lastTokens as Any[]).map((t) => ({
+      mint: t.mint,
+      symbol: t.symbol,
+      name: t.name,
+      price_usd: t.priceUsd,
+      liquidity_usd: t.liquidityUsd,
+      market_cap: t.marketCap,
+      volume_h24: t.volume24h,
+      price_change_24h: t.priceChange24h,
+      dex: null,
+      signal: t.signal
+        ? {
+            action: t.signal.action,
+            score: t.signal.score,
+            confidence: t.signal.confidence,
+            safety_score: t.signal.safety,
+            created_at: iso(t.observedAt),
+          }
+        : null,
+      quality: "live",
+      provider: "dexscreener",
+      source_id: null,
+      observed_at: iso(t.observedAt),
+      retrieved_at: iso(t.observedAt),
+    }));
+    return page(rows, url, "tokens from the last pass", "no tokens collected yet; the first pass runs when the page opens");
+  }
+  const tokenMatch = p.match(/^\/tokens\/([1-9A-HJ-NP-Za-km-z]{32,44})$/);
+  if (tokenMatch) {
+    const t = (s.lastTokens as Any[]).find((x) => x.mint === tokenMatch[1]);
+    if (!t) throw new LocalApiError(404, "token not found in the last pass");
+    const sig = t.signal;
+    return {
+      mint: t.mint,
+      symbol: t.symbol,
+      name: t.name,
+      price_usd: t.priceUsd,
+      liquidity_usd: t.liquidityUsd,
+      quality: "live",
+      provider: "dexscreener",
+      observed_at: iso(t.observedAt),
+      safety: sig
+        ? {
+            action: sig.action,
+            score: sig.score,
+            risk_score: Math.round((100 - sig.safety) * 100) / 100,
+            factors: sig.factors,
+            reasons: sig.reasons,
+            evidence: { confirmed_facts: sig.risk.confirmed, risk_indicators: sig.risk.indicators, unknown: sig.risk.unknown },
+          }
+        : null,
+    };
+  }
+  if (p === "/signals") {
+    const rows = (s.lastSignals as Any[]).map(signalRow);
+    return page(rows, url, "scored signals from the last pass", "no signals scored yet");
+  }
+  if (p === "/analytics/performance") {
+    const r = s.lastRegime;
+    return {
+      status: r ? "ok" : "unavailable",
+      detail: r ? "latest market regime" : "no market regime yet",
+      regime: r
+        ? {
+            regime: r.regime,
+            recommendation: r.recommendation,
+            reasons: r.reasons,
+            sol_return: r.solReturn ?? null,
+            median_liquidity_usd: null,
+            tradeable_token_count: r.tradeableTokenCount ?? null,
+          }
+        : null,
+      observed_at: iso(r?.at),
+      wallet_performance_rows: 0,
+      social_performance_rows: 0,
+    };
+  }
+  if (p === "/analytics/paper") {
+    const closed = (s.positions as Any[]).filter((x) => x.status === "closed");
+    const realized = closed.map((x) => x.realized as number);
+    const overall = { ...tradeStats(realized, s.startingCapital), max_drawdown_pct: str(maxDrawdown(s.equityHistory.map((h: Any) => h.equity))) };
+    const exitReasons: Record<string, number> = {};
+    for (const x of closed) exitReasons[x.exitReason ?? "unknown"] = (exitReasons[x.exitReason ?? "unknown"] ?? 0) + 1;
+    return {
+      status: closed.length ? "ok" : "unavailable",
+      detail: closed.length ? "closed paper positions" : "no closed paper position yet",
+      overall,
+      strategies: closed.length ? [{ strategy: STRATEGY_NAME, ...tradeStats(realized, s.startingCapital) }] : [],
+      exit_reasons: exitReasons,
+      note: "Simulated, in-sample paper results. Not evidence of real profitability.",
+    };
+  }
+  if (p === "/strategies") {
+    return page([{ id: 1, name: STRATEGY_NAME, enabled: s.strategyEnabled !== false }], url, "BUY signals of a disabled strategy are not traded", "no strategy");
+  }
+  if (p === "/strategies/1") {
+    if (m === "PATCH") {
+      s.strategyEnabled = Boolean((body as Any)?.enabled);
+      save();
+      return { id: 1, name: STRATEGY_NAME, enabled: s.strategyEnabled };
+    }
+    return {
+      id: 1,
+      name: STRATEGY_NAME,
+      enabled: s.strategyEnabled !== false,
+      versions: [
+        {
+          id: 1,
+          version: 1,
+          config: {
+            weights: WEIGHTS,
+            buy_rule: "score >= 70, confidence >= 0.6, at least 3 factors, safety >= 55, tradeable market, 24h change < 100%",
+            note: "browser mode replaces the wallet and X factors with trading activity (24h volume / pool liquidity)",
+          },
+          approved: false,
+          created_at: iso(s.createdAt ?? Date.now()),
+        },
+      ],
+      backtesting: "unavailable — no historical pool-state dataset is stored",
+    };
+  }
+  if (p.startsWith("/strategies/")) throw new LocalApiError(404, "strategy not found");
+
+  if (p === "/logs") {
+    const rows = (s.log as Any[]).map((e, i) => ({
+      id: e.id ?? i,
+      level: e.kind === "risk" ? "warning" : "info",
+      event_type: e.kind,
+      message: e.text,
+      created_at: iso(e.at),
+    }));
+    return { ...page(rows, url, "activity in this browser", "no activity yet"), status: "ok" };
+  }
+  if (p === "/providers/status") return { items: providerRows(s), status: "ok", detail: "browser providers" };
+  const fetchMatch = p.match(/^\/providers\/([a-z_]+)\/fetch$/);
+  if (fetchMatch && m === "POST") {
+    if (!["dexscreener", "jupiter", "jupiter_audit"].includes(fetchMatch[1])) throw new LocalApiError(503, SERVER_ONLY);
+    await runNow();
+    return { ok: true };
+  }
+
+  if (p === "/wallets") {
+    return { ...page([], url, "", `wallet tracking ${SERVER_ONLY}`), transactions: 0 };
+  }
+  if (p === "/settings/watchlist") {
+    if (m === "GET") return { wallets: [], from_environment: [] };
+    throw new LocalApiError(501, `the wallet watchlist ${SERVER_ONLY}`);
+  }
+  if (p === "/social/feed" || p === "/social/calls") return page([], url, "", `X data ${SERVER_ONLY} and X_BEARER_TOKEN`);
+  if (p === "/social/accounts") {
+    if (m === "GET") return { items: [], status: "unavailable", detail: "no account", credentials: `X monitoring ${SERVER_ONLY}` };
+    throw new LocalApiError(501, `X monitoring ${SERVER_ONLY}`);
+  }
+  if (p.startsWith("/social/accounts/")) throw new LocalApiError(501, `X monitoring ${SERVER_ONLY}`);
+  if (p === "/retention") return { status: "ok", detail: "browser mode keeps recent history only" };
+
+  throw new LocalApiError(404, `not available in browser mode: ${p}`);
+}
+
+/** Reset the browser account (typed confirmation happens in the UI). */
+export function resetBrowserAccount() {
+  const s = getState() as Any;
+  const fresh = { ...s, cash: s.config.startingCapital, startingCapital: s.config.startingCapital };
+  Object.assign(fresh, {
+    positions: [],
+    trades: [],
+    orders: [],
+    riskEvents: [],
+    log: [],
+    handled: {},
+    equityHistory: [],
+    dayStart: null,
+    createdAt: null,
+  });
+  replaceState(fresh);
+}

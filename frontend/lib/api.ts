@@ -70,8 +70,21 @@ export class ApiError extends Error {
   }
 }
 
+/** Browser mode: the dashboard runs the engine itself (GitHub Pages, no server). */
+export const browserMode = process.env.NEXT_PUBLIC_ATLAS_MODE === "browser";
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
+  if (browserMode) {
+    const { LocalApiError, localApi } = await import("./local/server");
+    try {
+      const body = typeof init?.body === "string" && init.body ? JSON.parse(init.body) : undefined;
+      return (await localApi(method, path, body)) as T;
+    } catch (error) {
+      if (error instanceof LocalApiError) throw new ApiError(error.status, error.message);
+      throw new ApiError(0, error instanceof Error ? error.message : "Browser engine failed.");
+    }
+  }
   const headers = new Headers(init?.headers);
   if (init?.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");

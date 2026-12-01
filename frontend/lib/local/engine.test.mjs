@@ -104,6 +104,7 @@ test("simulator charges impact, slippage, and fees and fills partially in thin p
 
 test("a cycle opens one position, stops out, and the book reconciles", () => {
   const state = newState();
+  state.status = "running";
   runCycle(state, { ...market(T0), solPrice: 150 }, T0);
   const first = runCycle(state, market(T0 + 60e3), T0 + 60e3);
   assert.equal(first.entries.find((e) => e.mint === MINT).action, "opened");
@@ -123,6 +124,7 @@ test("a cycle opens one position, stops out, and the book reconciles", () => {
 
 test("partial take profit moves the stop to entry, then the trailing stop closes", () => {
   const state = newState();
+  state.status = "running";
   runCycle(state, market(T0), T0);
   runCycle(state, market(T0 + 60e3), T0 + 60e3);
   const p = state.positions[0];
@@ -141,6 +143,7 @@ test("partial take profit moves the stop to entry, then the trailing stop closes
 
 test("stale data defers exits; paused bots open nothing; manual close works", () => {
   const state = newState();
+  state.status = "running";
   runCycle(state, market(T0), T0);
   runCycle(state, market(T0 + 60e3), T0 + 60e3);
   const stale = runCycle(state, market(T0, {}), T0 + 3600e3);
@@ -160,6 +163,7 @@ test("stale data defers exits; paused bots open nothing; manual close works", ()
 
 test("risk limits cap open positions", () => {
   const state = newState({ maxOpenPositions: 1 });
+  state.status = "running";
   const tokens = (at) => [
     token({ observedAt: at }),
     token({ mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", symbol: "TWO", observedAt: at }),
@@ -195,4 +199,32 @@ test("Jupiter audit maps revoked, active, and unknown authorities", async () => 
   assert.equal(out.USDC.freezeAuthorityActive, true);
   assert.deepEqual([out.NEW.mintAuthorityActive, out.NEW.holderTopPct], [null, null]);
   assert.equal(Object.keys(out).length, 3);
+});
+
+test("orders and risk events are recorded; a disabled strategy opens nothing", () => {
+  const state = newState();
+  state.status = "running";
+  runCycle(state, market(T0), T0);
+  runCycle(state, market(T0 + 60e3), T0 + 60e3);
+  assert.equal(state.orders[0].side, "buy");
+  assert.equal(state.orders[0].status, "filled");
+  assert.equal(state.orders[0].positionId, state.positions[0].id);
+  runCycle(state, market(T0 + 120e3, { priceUsd: 0.008 }), T0 + 120e3);
+  assert.equal(state.orders[0].side, "sell");
+  assert.equal(state.orders[0].reason, "stop_loss");
+  assert.ok(state.lastTokens.length >= 1 && state.lastTokens[0].signal);
+  const last = state.equityHistory.at(-1);
+  assert.ok("cash" in last && "realized" in last);
+
+  const off = newState();
+  off.status = "running";
+  off.strategyEnabled = false;
+  runCycle(off, market(T0), T0);
+  assert.equal(runCycle(off, market(T0 + 60e3), T0 + 60e3).entries.length, 0);
+
+  const stale = newState();
+  stale.status = "running";
+  runCycle(stale, market(T0), T0);
+  runCycle(stale, market(T0 - 3600e3), T0 + 60e3);
+  assert.ok(stale.riskEvents.some((e) => e.kind === "entry_refused" && /stale/.test(e.reason)));
 });

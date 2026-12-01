@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SessionContext } from "@/components/atlas/session";
 import { Status } from "@/components/atlas/ui";
-import { ApiError, api, apiBase, clearCsrf, socketUrl } from "@/lib/api";
+import { ApiError, api, apiBase, browserMode, clearCsrf, socketUrl } from "@/lib/api";
 import type { Health } from "@/lib/types";
 
 export const NAV = [
@@ -39,6 +39,29 @@ function useHealthSocket(enabled: boolean): { health: Health | null; socket: str
   useEffect(() => {
     if (!enabled) {
       return;
+    }
+    if (browserMode) {
+      // No server: run the engine in this tab and read its health like the API.
+      let stopped = false;
+      const poll = async () => {
+        const { startRunner } = await import("@/lib/local/runner");
+        startRunner();
+        try {
+          const status = await api<{ health: Health }>("/api/v1/system/status");
+          if (!stopped) {
+            setHealth(status.health);
+            setSocket("browser engine");
+          }
+        } catch {
+          // keep the last health
+        }
+      };
+      void poll();
+      const timer = window.setInterval(() => void poll(), 5000);
+      return () => {
+        stopped = true;
+        window.clearInterval(timer);
+      };
     }
     let ws: WebSocket | null = null;
     let stopped = false;
@@ -287,9 +310,15 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs text-muted-foreground lg:px-6">
             <div className="flex flex-wrap items-center gap-2" aria-live="polite">
-              <span>Backend</span>
+              <span>{browserMode ? "Engine" : "Backend"}</span>
               <Status value={health?.status ?? "connecting"} />
-              {health ? (
+              {health && browserMode ? (
+                <>
+                  <span>last pass {health.checks.worker.age_seconds ?? "—"} s ago</span>
+                  <span className="font-mono">{health.execution_mode} · live trading off</span>
+                </>
+              ) : null}
+              {health && !browserMode ? (
                 <>
                   <span>db</span>
                   <Status value={health.checks.database.status} />
@@ -300,15 +329,23 @@ export function Shell({ children }: { children: ReactNode }) {
                   <span className="font-mono">{health.execution_mode} · live trading off</span>
                 </>
               ) : null}
-              <span>socket {socket}</span>
+              {browserMode ? null : <span>socket {socket}</span>}
             </div>
             <div className="flex items-center gap-2">
               <span>{username}</span>
-              <Button type="button" size="sm" variant="outline" onClick={() => void logout()}>
-                Sign out
-              </Button>
+              {browserMode ? null : (
+                <Button type="button" size="sm" variant="outline" onClick={() => void logout()}>
+                  Sign out
+                </Button>
+              )}
             </div>
           </div>
+          {browserMode ? (
+            <p className="border-b border-border px-4 py-2 text-xs text-muted-foreground lg:px-6">
+              Browser mode: the paper bot runs every minute while this page is open, and the account is stored in this
+              browser only. Back it up in Settings. Paper only; nothing is ever signed or sent.
+            </p>
+          ) : null}
           <main className="flex w-full max-w-[1400px] flex-col gap-6 px-4 py-5 lg:px-6">{children}</main>
         </div>
       </div>
