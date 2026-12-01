@@ -122,7 +122,7 @@ function Scanner() {
   const router = useRouter();
   const params = useSearchParams();
   const selected = params.get("mint");
-  const tokens = useApi<Page<TokenRow>>("/api/v1/tokens?page_size=100");
+  const tokens = useApi<Page<TokenRow>>("/api/v1/tokens?page_size=100", 5000, ["tokens", "signals"]);
   const [query, setQuery] = useState("");
   const [action, setAction] = useState("all");
   const [minLiquidity, setMinLiquidity] = useState("");

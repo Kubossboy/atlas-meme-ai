@@ -9,11 +9,11 @@ import type { MarketRegime, Overview, PaperAnalytics, Page, Portfolio, Position,
 
 export default function OverviewPage() {
   const status = useApi<Overview>("/api/v1/system/status");
-  const portfolio = useApi<Portfolio>("/api/v1/portfolio");
-  const analytics = useApi<PaperAnalytics>("/api/v1/analytics/paper", 15000);
-  const positions = useApi<Page<Position>>("/api/v1/positions?status=open");
-  const trades = useApi<Page<Trade>>("/api/v1/trades?page_size=8");
-  const signals = useApi<Page<SignalRow>>("/api/v1/signals?page_size=8");
+  const portfolio = useApi<Portfolio>("/api/v1/portfolio", 5000, ["portfolio", "paper_trades"]);
+  const analytics = useApi<PaperAnalytics>("/api/v1/analytics/paper", 15000, ["paper_trades"]);
+  const positions = useApi<Page<Position>>("/api/v1/positions?status=open", 5000, ["paper_trades", "portfolio"]);
+  const trades = useApi<Page<Trade>>("/api/v1/trades?page_size=8", 5000, ["paper_trades"]);
+  const signals = useApi<Page<SignalRow>>("/api/v1/signals?page_size=8", 5000, ["signals"]);
   const regime = useApi<MarketRegime>("/api/v1/analytics/performance", 15000);
 
   const refresh = () => {

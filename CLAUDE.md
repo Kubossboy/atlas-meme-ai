@@ -3,14 +3,14 @@
 This repository is the whole handoff. Do not assume a previous chat. Read, in order:
 
 1. `AGENTS.md` — architecture, conventions, commands, and safety rules.
-2. `docs/PROGRESS.md` — what Phases 1 through 5 delivered, test results, and limitations.
+2. `docs/PROGRESS.md` — what Phases 1 through 6 delivered, test results, and limitations.
 3. `docs/MASTER_SPEC.md` — product source of truth. Section 19 is the phase plan.
 4. `docs/DEPLOYMENT.md` — VPS, TLS, backup, and restore.
 5. `.env.example` — every environment variable and where optional keys come from.
 
 ## What this is
 
-A private Solana memecoin intelligence app with paper trading only. Scoring, the paper ledger and simulator, and the twelve-page dashboard are in place. Phase 6 (remaining tests) is next.
+A private Solana memecoin intelligence app with paper trading only. Scoring, the paper ledger and simulator, the twelve-page dashboard, and the section 17 test suites are in place. Phase 7 (deployment hardening) is next.
 
 ## Safety (do not weaken these)
 
@@ -39,14 +39,13 @@ cp .env.example .env
 docker compose up --build
 cd backend && .venv/bin/pytest
 cd frontend && npm run lint && npm run build
+cd frontend && npm run e2e   # needs a seeded e2e stack, see AGENTS.md
 ```
 
 Dashboard: http://127.0.0.1:43123 (`atlas` / `atlas-local-dev` in development). Health: http://127.0.0.1:8741/health.
 
 ## Next step
 
-Implement **Phase 6 — Testing** from `docs/MASTER_SPEC.md` section 17 and the checklist in `AGENTS.md`: WebSocket events, committed Playwright end-to-end tests, and reliability tests (provider outage, rate limits, worker restart, database reconnection). When the phase is done, update `docs/PROGRESS.md`.
-
-Phase 7 (deployment hardening) remains after that. Details are in `AGENTS.md` and spec section 19.
+Implement **Phase 7 — Deployment** from `docs/MASTER_SPEC.md` section 18 and `docs/DEPLOYMENT.md`: tighten the Compose file, CI, backup, and restore steps. Do not put secrets in CI logs. When the phase is done, update `docs/PROGRESS.md`.
 
 Note: the bot trades only when the `multi-signal` strategy is enabled in Strategy Lab, and live signals rarely reach `BUY` without X or wallet data (confidence 0.55 < 0.6). See `docs/PROGRESS.md`.

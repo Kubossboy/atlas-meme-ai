@@ -8,8 +8,8 @@ import { useApi } from "@/lib/use-api";
 import type { Page, Portfolio, PortfolioPoint, Position } from "@/lib/types";
 
 export default function PortfolioPage() {
-  const portfolio = useApi<Portfolio>("/api/v1/portfolio");
-  const history = useApi<Page<PortfolioPoint>>("/api/v1/portfolio/history?page_size=100", 30000);
+  const portfolio = useApi<Portfolio>("/api/v1/portfolio", 5000, ["portfolio"]);
+  const history = useApi<Page<PortfolioPoint>>("/api/v1/portfolio/history?page_size=100", 30000, ["portfolio"]);
   const positions = useApi<Page<Position>>("/api/v1/positions?status=open");
 
   return (

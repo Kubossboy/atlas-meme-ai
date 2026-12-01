@@ -10,7 +10,7 @@ import type { Overview, Page, SocialCall, SocialPost } from "@/lib/types";
 
 export default function SocialPage() {
   const feed = useApi<Page<SocialPost>>("/api/v1/social/feed?page_size=50", 15000);
-  const calls = useApi<Page<SocialCall>>("/api/v1/social/calls?page_size=50", 15000);
+  const calls = useApi<Page<SocialCall>>("/api/v1/social/calls?page_size=50", 15000, ["social"]);
   const status = useApi<Overview>("/api/v1/system/status", 30000);
   const x = status.data?.providers.find((provider) => provider.id === "x");
 

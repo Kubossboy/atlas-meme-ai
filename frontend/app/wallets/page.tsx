@@ -10,7 +10,7 @@ import { useApi } from "@/lib/use-api";
 import type { Page, WalletRow } from "@/lib/types";
 
 export default function WalletsPage() {
-  const wallets = useApi<Page<WalletRow> & { transactions: number }>("/api/v1/wallets?page_size=100", 15000);
+  const wallets = useApi<Page<WalletRow> & { transactions: number }>("/api/v1/wallets?page_size=100", 15000, ["wallets"]);
   const watchlist = useApi<{ wallets: string[]; from_environment: string[] }>("/api/v1/settings/watchlist", 30000);
   const [selected, setSelected] = useState<string | null>(null);
 

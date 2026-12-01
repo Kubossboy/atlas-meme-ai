@@ -6,7 +6,7 @@ Read this file, `CLAUDE.md`, `docs/PROGRESS.md`, and `docs/MASTER_SPEC.md` befor
 
 ATLAS MEME AI is a private Solana memecoin intelligence console with autonomous **paper** trading. It collects market data, scores tokens from stored observations, and later phases will simulate trades. It must never sign or submit a real Solana transaction, and it must never ask for or store a wallet private key or seed phrase.
 
-Current status: **Phase 5 dashboard is in place. Phase 6 testing is next.**
+Current status: **Phase 6 testing is in place. Phase 7 deployment hardening is next.**
 
 ## Safety rules
 
@@ -117,6 +117,11 @@ In another shell: `cd frontend && npm ci && npm run dev -- --port 43123`.
 cd backend && .venv/bin/pytest
 cd frontend && npm run lint && npm run build
 docker compose config
+# End to end, against an empty database whose name contains "e2e":
+cd backend && DATABASE_URL=postgresql+psycopg://atlas:atlas@localhost:5432/atlas_e2e .venv/bin/alembic upgrade head
+cd backend && DATABASE_URL=postgresql+psycopg://atlas:atlas@localhost:5432/atlas_e2e .venv/bin/python -m tests.e2e_seed
+# start the API on 8741 and `npx next start -p 43123` with that DATABASE_URL, then:
+cd frontend && npm run e2e
 ```
 
 Pytest clears provider API keys in `tests/conftest.py` so a developer's `.env` cannot leak into tests or change the credential-gate cases. It creates or upgrades the database named by `DATABASE_URL` (default `atlas_test` on localhost).
@@ -142,10 +147,10 @@ Spec section 10. Still no live signing.
 
 Spec section 12. Every control must call the API. Build the listed pages only against real endpoints. Empty states stay empty. The portfolio, positions, trades, orders, risk events, and paper settings endpoints from Phase 4 have no UI yet; the settings form must use `PUT /api/v1/paper/settings` and show its 422 field errors.
 
-### Phase 6 — Testing (next)
+### Phase 6 — Testing (done)
 
-Spec section 17. Unit and financial correctness tests for the ledger exist in `tests/test_paper.py`. Still missing: WebSocket events for tokens, signals, trades, and portfolio (only health is pushed); committed end-to-end browser tests (Playwright was run by hand in Phase 5, see `docs/PROGRESS.md`); provider-outage, rate-limit, and database-reconnection reliability tests. Do not use fabricated profitability as evidence.
+Spec section 17. Backend: `tests/test_paper.py` (ledger and fills), `tests/test_dashboard.py`, `tests/test_ws.py`, `tests/test_reliability.py`. Browser: `frontend/e2e/dashboard.test.mjs` via `npm run e2e` against a stack seeded with `python -m tests.e2e_seed` (seed right before the run; the close test needs a quote under 180 s old). Keep Playwright pinned to the version installed in the build image.
 
-### Phase 7 — Deployment
+### Phase 7 — Deployment (next)
 
 Spec section 18 and `docs/DEPLOYMENT.md`. Tighten the Compose file, CI, backup, and restore steps. Do not put secrets in CI logs.

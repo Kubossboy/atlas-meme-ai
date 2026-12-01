@@ -4,7 +4,7 @@ Private Solana memecoin intelligence console. It collects market data, scores to
 
 The product spec is [`docs/MASTER_SPEC.md`](docs/MASTER_SPEC.md). What is already built is [`docs/PROGRESS.md`](docs/PROGRESS.md). People and agents continuing the work should read [`AGENTS.md`](AGENTS.md) or [`CLAUDE.md`](CLAUDE.md) first.
 
-**Current phase: 5 complete. Next work is Phase 6 (tests), not live trading.**
+**Current phase: 6 complete. Next work is Phase 7 (deployment hardening), not live trading.**
 
 ## Quick start
 
@@ -51,6 +51,8 @@ npm ci
 npm run lint
 npm run build
 ```
+
+End-to-end browser tests: `cd frontend && npm run e2e` against a running stack seeded with `python -m tests.e2e_seed` (see `AGENTS.md`). CI runs them in the `e2e` job.
 
 Pytest forces provider API keys to empty so a local `.env` cannot change the credential tests or leak into output. One test calls the public DexScreener, Jupiter, and Solana RPC endpoints.
 

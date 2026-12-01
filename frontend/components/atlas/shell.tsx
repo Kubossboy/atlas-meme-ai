@@ -52,9 +52,12 @@ function useHealthSocket(enabled: boolean): { health: Health | null; socket: str
       ws.onopen = () => setSocket("connected");
       ws.onmessage = (event) => {
         try {
-          const message = JSON.parse(event.data) as Health;
+          const message = JSON.parse(event.data) as Health & { status?: string };
           if (message.checks) {
             setHealth(message);
+          } else if (message.channel && message.status === "event") {
+            // Pages listening on this channel refresh from the REST API.
+            window.dispatchEvent(new CustomEvent(`atlas:${message.channel}`));
           }
         } catch {
           // Ignore malformed frames.

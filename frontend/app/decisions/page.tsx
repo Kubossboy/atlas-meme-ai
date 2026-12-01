@@ -12,7 +12,7 @@ import type { MarketRegime, Page, RiskEvent, SignalRow } from "@/lib/types";
 const FILTERS = ["all", "BUY", "WAIT", "AVOID"] as const;
 
 export default function DecisionsPage() {
-  const signals = useApi<Page<SignalRow>>("/api/v1/signals?page_size=100", 10000);
+  const signals = useApi<Page<SignalRow>>("/api/v1/signals?page_size=100", 10000, ["signals"]);
   const risk = useApi<Page<RiskEvent>>("/api/v1/risk/events?page_size=50", 10000);
   const regime = useApi<MarketRegime>("/api/v1/analytics/performance", 15000);
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("all");

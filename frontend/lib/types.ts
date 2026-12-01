@@ -125,9 +125,9 @@ export type SignalRow = {
     score: number | null;
     confidence: number;
     risk_score: number | null;
-    reasons: string[];
-    factors: SignalFactor[];
-    missing_factors: string[];
+    reasons?: string[];
+    factors?: SignalFactor[];
+    missing_factors?: string[];
     market_recommendation?: string;
   };
   evidence: SignalEvidence | null;

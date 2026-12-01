@@ -239,7 +239,7 @@ export function SignalsTable({ signals, compact = false }: { signals: SignalRow[
             <TableCell className="text-right font-mono">{num(signal.scores.risk_score, 0)}</TableCell>
             {compact ? null : (
               <TableCell className="max-w-md whitespace-normal text-xs">
-                <p>{signal.scores.reasons.join("; ")}</p>
+                <p>{(signal.scores.reasons ?? []).join("; ") || "no reason stored"}</p>
                 <button
                   type="button"
                   className="mt-1 text-muted-foreground underline underline-offset-2"
@@ -250,7 +250,7 @@ export function SignalsTable({ signals, compact = false }: { signals: SignalRow[
                 </button>
                 {open === signal.id ? (
                   <ul className="mt-2 flex flex-col gap-1">
-                    {signal.scores.factors.map((factor) => (
+                    {(signal.scores.factors ?? []).map((factor) => (
                       <li key={factor.factor} className={factor.used ? "" : "text-muted-foreground"}>
                         <span className="font-mono">{factor.factor}</span> · weight {factor.weight} ·{" "}
                         {factor.used ? `score ${factor.score}` : "omitted"} — {factor.note}

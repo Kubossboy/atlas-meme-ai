@@ -16,7 +16,9 @@ export type Resource<T> = {
  * Poll a GET endpoint. Data always comes from the backend; nothing is
  * cached across sign-out. A 401 signs the dashboard out.
  */
-export function useApi<T>(path: string | null, intervalMs = 5000): Resource<T> {
+export type Channel = "tokens" | "wallets" | "social" | "signals" | "paper_trades" | "portfolio";
+
+export function useApi<T>(path: string | null, intervalMs = 5000, channels: Channel[] = []): Resource<T> {
   const { signedOut } = useSession();
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,6 +66,25 @@ export function useApi<T>(path: string | null, intervalMs = 5000): Resource<T> {
       window.clearInterval(timer);
     };
   }, [path, intervalMs, tick]);
+
+  const channelKey = channels.join(",");
+  useEffect(() => {
+    if (path === null || !channelKey) {
+      return;
+    }
+    // WebSocket events arrive in bursts; refresh once per burst.
+    let timer = 0;
+    const onEvent = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setTick((value) => value + 1), 250);
+    };
+    const names = channelKey.split(",").map((name) => `atlas:${name}`);
+    names.forEach((name) => window.addEventListener(name, onEvent));
+    return () => {
+      window.clearTimeout(timer);
+      names.forEach((name) => window.removeEventListener(name, onEvent));
+    };
+  }, [path, channelKey]);
 
   return { data, error, loading, reload };
 }

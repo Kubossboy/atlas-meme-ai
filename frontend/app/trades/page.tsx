@@ -8,10 +8,10 @@ import { useApi } from "@/lib/use-api";
 import type { Page, PaperOrder, Position, Trade } from "@/lib/types";
 
 export default function TradesPage() {
-  const open = useApi<Page<Position>>("/api/v1/positions?status=open", 5000);
-  const closed = useApi<Page<Position>>("/api/v1/positions?status=closed&page_size=25", 15000);
-  const trades = useApi<Page<Trade>>("/api/v1/trades?page_size=50", 10000);
-  const orders = useApi<Page<PaperOrder>>("/api/v1/paper/orders?page_size=50", 10000);
+  const open = useApi<Page<Position>>("/api/v1/positions?status=open", 5000, ["paper_trades", "portfolio"]);
+  const closed = useApi<Page<Position>>("/api/v1/positions?status=closed&page_size=25", 15000, ["paper_trades"]);
+  const trades = useApi<Page<Trade>>("/api/v1/trades?page_size=50", 10000, ["paper_trades"]);
+  const orders = useApi<Page<PaperOrder>>("/api/v1/paper/orders?page_size=50", 10000, ["paper_trades"]);
 
   const refresh = () => {
     open.reload();

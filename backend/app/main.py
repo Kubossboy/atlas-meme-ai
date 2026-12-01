@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
     log.info(
         "startup",
         version=__version__,
-        phase=5,
+        phase=6,
         execution_mode="paper",
         atlas_env=settings.atlas_env,
     )
@@ -66,7 +66,11 @@ def create_app() -> FastAPI:
         if refused is not None:
             return refused
         if request.url.path != "/health":
-            await enforce_rate_limit(request)
+            try:
+                await enforce_rate_limit(request)
+            except StarletteHTTPException as exc:
+                # Exception handlers do not run for middleware; answer directly.
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         return await call_next(request)
 
     app.include_router(router)

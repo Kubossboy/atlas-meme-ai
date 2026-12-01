@@ -2,7 +2,7 @@
 
 Master spec: `docs/MASTER_SPEC.md`. Agent guide: `AGENTS.md`.
 
-Status on 2026-12-01: **Phase 5 complete. Phase 6 (remaining tests) is next.**
+Status on 2026-12-01: **Phase 6 complete. Phase 7 (deployment hardening) is next.**
 
 ## Phase 1 — Foundation
 
@@ -79,6 +79,23 @@ Verified on 2026-12-01: **64 passed** (`cd backend && .venv/bin/pytest`, includi
 
 Live observation: with option B the regime became `TRADEABLE` once three liquid tokens were collected, and the best live score reached 75. Signals still stayed `WAIT` because confidence was 0.55: without wallet and X data only three factors (weights 0.20 + 0.20 + 0.15) exist, and `BUY` needs confidence 0.6. That rule is unchanged.
 
+## Phase 6 — Testing
+
+Delivered:
+
+- **WebSocket events** (`app/ws.py`). After sign-in, `/api/v1/ws` sends `subscribed`, then every two seconds `system.health` plus one event per new row in `tokens`, `wallets`, `social`, `signals`, `paper_trades`, and `portfolio`. Cursors start at the newest row on connect, so only new rows are sent; events come from stored rows only. The dashboard refreshes the matching pages on each event (`useApi(path, interval, channels)`), with polling kept as a fallback.
+- **Reliability tests** (`tests/test_reliability.py`): provider outage (HTTP 503 and connection refused store nothing and mark the provider `unavailable`, also in the API), an outage with an open position (exit deferred, position and stop kept, new entries refused as stale), provider rate limit and `retry-after`, API rate limit (429), two concurrent paper cycles (the advisory lock skips the second), three worker restarts through the Celery job (one deposit, one position), duplicate wallet events and posts, partial data (missing liquidity stays null and blocks the trade), and database reconnection after every connection is killed (sync pool and API pool).
+- **WebSocket tests** (`tests/test_ws.py`): event collection per channel, and a real socket that refuses an anonymous client (4401) and pushes a newly stored signal.
+- **End-to-end browser tests** (`frontend/e2e/dashboard.test.mjs`, `npm run e2e`, Playwright 1.63.0 pinned): wrong password refused, sign-in, all twelve pages load without errors, token discovery and a BUY signal visible, the paper order and open position listed, pause/stop/start reflected in the backend, a risk setting saved and an invalid one rejected, closing a position updates trades, portfolio, and performance, live orders still 403, and no horizontal scroll at 390 px on every page. They run against a database seeded by `python -m tests.e2e_seed` (fixture prices, never market data; it refuses any database whose name lacks `e2e`).
+- **CI job `e2e`** runs the same stack in GitHub Actions after the backend and frontend jobs.
+
+Fixed because of these tests:
+
+- The API rate limiter raised from inside middleware, so a limited request logged a full traceback before the error handler answered. It now returns the 429 directly.
+- The AI Decision Engine page crashed when a signal had no stored reasons or factors. It now shows "no reason stored".
+
+Verified on 2026-12-01: **76 passed** (`cd backend && .venv/bin/pytest`, including the live public-endpoint test). **10 passed** (`cd frontend && npm run e2e` against a local seeded stack). Lint and build passed. The new CI job has not run on GitHub yet at the time of writing.
+
 ## Known limitations
 
 - Token discovery is DexScreener's latest profile list, not a full scan of every launchpad.
@@ -91,7 +108,8 @@ Live observation: with option B the regime became `TRADEABLE` once three liquid 
 - Positions are marked at the stored provider price, not at the executable sell price, so unrealized PnL does not include exit slippage.
 - Exits run once per cycle (60 s) on stored snapshots (DexScreener every 90 s). A gap through the stop fills at the lower observed price.
 - Live signals rarely reach `BUY` because wallet and social factors are usually missing, so few paper trades are expected without X or wallet data.
-- WebSocket pushes only system health. Pages poll REST every 5–30 seconds; token, signal, trade, and portfolio events are not pushed yet.
+- WebSocket events are polled from the database every two seconds per connection, not pushed by the worker through Redis. That is fine for one user; many viewers would each poll.
+- The e2e close-position test needs the seeded quote to be under 180 seconds old, so the seed runs right before the tests.
 - Without `X_BEARER_TOKEN` or reliable wallet history, live signals cannot reach confidence 0.6, so live `BUY` signals are not expected.
 - Not built: reset paper portfolio (it conflicts with the append-only ledger and needs a book-epoch design), notification preferences, backtesting, wallet clusters, holder distribution, per-wallet trade history, narrative and sentiment tracking.
 - Retention periods are documented in `backend/app/retention.py` and are not enforced.
