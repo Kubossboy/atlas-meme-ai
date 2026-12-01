@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.auth import (
+    origin_allowed,
     clear_session_cookie,
     current_user,
     issue_token,
@@ -90,8 +91,7 @@ def client_ip(request: Request) -> str:
 
 def enforce_origin(request: Request) -> None:
     settings = get_settings()
-    origin = request.headers.get("origin")
-    if origin and origin not in settings.cors_origin_list:
+    if not origin_allowed(request.headers.get("origin"), request.headers.get("host"), settings):
         raise HTTPException(status_code=403, detail="origin not allowed")
 
 

@@ -117,3 +117,32 @@ async def test_ledger_check_passes_on_a_real_book_and_catches_tampering(client):
         session.rollback()
     finally:
         session.close()
+
+
+def test_origin_rule_allows_same_site_and_refuses_cross_site():
+    from app.auth import origin_allowed
+    from app.config import get_settings
+
+    settings = get_settings()
+    assert origin_allowed(None, "anything", settings)
+    assert origin_allowed("http://127.0.0.1:43123", "127.0.0.1:8741", settings)  # configured
+    assert origin_allowed("https://calm-river.trycloudflare.com", "calm-river.trycloudflare.com", settings)
+    assert not origin_allowed("https://evil.example", "calm-river.trycloudflare.com", settings)
+    assert not origin_allowed("https://evil.example", None, settings)
+    assert not origin_allowed("javascript://calm-river.trycloudflare.com", "calm-river.trycloudflare.com", settings)
+
+
+async def test_login_through_a_tunnel_hostname_works_without_cors_config(client):
+    host = "calm-river.trycloudflare.com"
+    csrf = (await client.get("/api/v1/auth/csrf", headers={"host": host})).json()["csrf_token"]
+    ok = await client.post(
+        "/api/v1/auth/login",
+        headers={"host": host, "origin": f"https://{host}", "X-CSRF-Token": csrf},
+        json={"username": "atlas", "password": "atlas-local-dev"},
+    )
+    assert ok.status_code == 200
+    cross = await client.post(
+        "/api/v1/auth/logout",
+        headers={"host": host, "origin": "https://evil.example", "X-CSRF-Token": csrf},
+    )
+    assert cross.status_code == 403

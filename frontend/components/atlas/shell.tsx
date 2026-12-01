@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SessionContext } from "@/components/atlas/session";
 import { Status } from "@/components/atlas/ui";
-import { ApiError, api, apiBase, clearCsrf, wsUrl } from "@/lib/api";
+import { ApiError, api, apiBase, clearCsrf, socketUrl } from "@/lib/api";
 import type { Health } from "@/lib/types";
 
 export const NAV = [
@@ -48,7 +48,7 @@ function useHealthSocket(enabled: boolean): { health: Health | null; socket: str
         return;
       }
       setSocket("connecting");
-      ws = new WebSocket(wsUrl);
+      ws = new WebSocket(socketUrl());
       ws.onopen = () => setSocket("connected");
       ws.onmessage = (event) => {
         try {
@@ -227,7 +227,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <Alert variant="destructive">
           <AlertTitle>API unreachable</AlertTitle>
           <AlertDescription className="flex flex-col gap-2">
-            <span>The dashboard could not reach {apiBase}. Start the backend, then retry.</span>
+            <span>The dashboard could not reach {apiBase || "this site"}. Start the backend, then retry.</span>
             <Button type="button" variant="outline" className="w-fit" onClick={() => window.location.reload()}>
               Retry
             </Button>

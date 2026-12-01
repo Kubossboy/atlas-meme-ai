@@ -1,0 +1,161 @@
+# ATLAS zdarma jako web a appka na mobilu
+
+Návod krok za krokem, jak ATLAS provozovat **zdarma** a mít ho jako web dostupný z prohlížeče i z mobilu (jako aplikaci na ploše). Technické detaily jsou v [`DEPLOYMENT.md`](DEPLOYMENT.md).
+
+## Jak to celé funguje
+
+```
+telefon / počítač ──HTTPS──> Cloudflare (zdarma) ──tunel──> tvůj server nebo PC
+                                                           └ Docker: dashboard, API, worker, databáze
+```
+
+- **GitHub** uchovává kód a spouští testy. Aplikaci neprovozuje.
+- **Server** (Oracle Cloud zdarma, nebo tvůj počítač) běží 24/7 a obchoduje na papíře.
+- **Cloudflare Tunnel** zpřístupní dashboard přes HTTPS. Na serveru se neotevírá žádný port a nic se nenastavuje v routeru.
+
+Bot obchoduje jen na papíře (virtuálních 500 USD). Nikdy nepodepisuje ani neposílá skutečné transakce a nikdy po tobě nebude chtít privátní klíč peněženky.
+
+## Krok 1: Server
+
+Vyber jednu možnost.
+
+### A) Oracle Cloud „Always Free“ (doporučeno, běží i když máš vypnutý počítač)
+
+1. Zaregistruj se na <https://www.oracle.com/cloud/free/>. Chtějí kartu kvůli ověření, ale „Always Free“ zdroje nic nestojí. Domovský region si vyber blízko (třeba Frankfurt). Později ho změnit nejde.
+2. V konzoli: **Compute → Instances → Create instance**.
+   - Image: **Ubuntu 24.04**.
+   - Shape: **Ampere (VM.Standard.A1.Flex)**, 2 OCPU a 12 GB RAM. Do limitu „Always Free“ se vejdou až 4 OCPU a 24 GB.
+   - SSH klíč: nech si ho vygenerovat a **stáhni privátní klíč**.
+3. Když se objeví „Out of capacity“, zkus to později nebo v jiné „availability domain“. U free ARM strojů je to běžné.
+4. Připoj se: `ssh -i stazeny-klic.key ubuntu@<veřejná IP>`. Na Windows jde použít PowerShell nebo aplikace Termius.
+
+### B) Tvůj vlastní počítač
+
+Musí běžet pořád zapnutý (stačí i starší notebook nebo mini PC s Linuxem). Na Windows nainstaluj WSL2 s Ubuntu a v něm postupuj stejně. Docker Desktop host networking nepodporuje, proto použij Docker přímo uvnitř WSL2 Ubuntu.
+
+## Krok 2: Docker a ATLAS
+
+Na serveru (Ubuntu):
+
+```bash
+curl -fsSL https://get.docker.com | sh
+sudo usermod -aG docker "$USER"
+exit            # odhlas se a znovu připoj, aby skupina docker platila
+```
+
+```bash
+git clone https://github.com/Kubossboy/atlas-meme-ai.git
+cd atlas-meme-ai
+cp .env.example .env
+chmod 600 .env
+nano .env
+```
+
+V `.env` nastav aspoň:
+
+```dotenv
+ATLAS_ENV=production
+DASHBOARD_USERNAME=tvoje-jmeno
+DASHBOARD_PASSWORD=dlouhe-unikatni-heslo
+SESSION_SECRET=      # sem vlož výstup: openssl rand -hex 32
+POSTGRES_PASSWORD=   # sem vlož výstup: openssl rand -hex 24
+COOKIE_SECURE=true
+```
+
+`NEXT_PUBLIC_API_URL` a `NEXT_PUBLIC_WS_URL` nech **prázdné**. Dashboard pak volá API na své vlastní adrese, takže funguje přes tunel i při změně adresy.
+
+Spuštění (poprvé to trvá pár minut):
+
+```bash
+docker compose up -d --build
+docker compose ps        # všechny služby by měly být "healthy"
+```
+
+Na serveru teď běží dashboard na `http://127.0.0.1:8080`. Ven to zatím nevidí, to zařídí krok 3.
+
+## Krok 3: Cloudflare Tunnel (HTTPS adresa)
+
+### Rychlá varianta bez domény (úplně zdarma, adresa se mění)
+
+```bash
+docker compose --profile quick-tunnel up -d
+docker compose logs tunnel-quick | grep trycloudflare.com
+```
+
+Uvidíš adresu jako `https://neco-nahodneho.trycloudflare.com`. Tu otevři na mobilu.
+
+Omezení: adresa se změní při každém restartu tunelu a Cloudflare ji nabízí jako testovací službu bez záruky. Na zkoušku je to ideální, na trvalý provoz použij variantu s doménou.
+
+### Trvalá varianta s vlastní doménou (doporučeno)
+
+1. Založ si zdarma účet na <https://dash.cloudflare.com/> a přidej doménu. Koupit ji jde přímo u Cloudflare (**Domain Registration**), cena je zhruba 10 USD ročně podle koncovky.
+2. Otevři **Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared**. Pojmenuj ho třeba `atlas`.
+3. Zkopíruj **token** (dlouhý řetězec za `--token`) a vlož ho do `.env`:
+   ```dotenv
+   CLOUDFLARE_TUNNEL_TOKEN=eyJ...
+   CORS_ORIGINS=https://atlas.tvojedomena.cz
+   ```
+4. V tunelu přidej **Public Hostname**:
+   - Subdomain `atlas`, Domain `tvojedomena.cz`,
+   - Service: **HTTP**, URL: **`127.0.0.1:8080`**.
+5. Spusť:
+   ```bash
+   docker compose --profile tunnel up -d
+   ```
+6. Otevři `https://atlas.tvojedomena.cz`.
+
+### Doporučená ochrana navíc: Cloudflare Access (zdarma)
+
+Před přihlášení do ATLASu přidá ještě jedno ověření, třeba kód na tvůj e-mail:
+
+1. **Zero Trust → Access → Applications → Add an application → Self-hosted**.
+2. Domain: `atlas.tvojedomena.cz`.
+3. Policy: **Allow**, Include → **Emails** → tvůj e-mail.
+
+Bez povoleného e-mailu se pak k dashboardu nikdo ani nedostane.
+
+## Krok 4: Appka na mobilu
+
+1. Na mobilu otevři adresu z kroku 3 a přihlas se.
+2. **Android (Chrome):** menu ⋮ → **Nainstalovat aplikaci** nebo **Přidat na plochu**.
+3. **iPhone (Safari):** tlačítko Sdílet → **Přidat na plochu**.
+
+Na ploše se objeví ikona ATLAS. Appka se otevírá na celou obrazovku bez adresního řádku a data se aktualizují živě. Offline režim záměrně nemá, aby nikdy neukazovala stará čísla jako aktuální.
+
+## Krok 5: Spusť bota
+
+V dashboardu:
+
+1. **Strategy Lab** → u `multi-signal` klikni **Enable**.
+2. **Overview** nebo **Settings** → **Start**.
+3. Limity rizika nastavíš v **Settings → Risk parameters**.
+
+Bez dat z X a z peněženek dosáhne signál důvěryhodnosti nejvýš 0,55 a k nákupu je potřeba 0,6, takže nákupy budou vzácné. Podrobnosti jsou v [`PROGRESS.md`](PROGRESS.md).
+
+## Údržba
+
+```bash
+cd ~/atlas-meme-ai
+scripts/backup.sh                     # záloha databáze (účet, obchody)
+git pull && docker compose up -d --build   # aktualizace na novou verzi
+docker compose ps                     # stav služeb
+docker compose logs -f worker         # co bot právě dělá
+```
+
+Noční zálohu nastavíš přes `crontab -e`:
+
+```cron
+17 3 * * * cd /home/ubuntu/atlas-meme-ai && scripts/backup.sh >> backup.log 2>&1
+```
+
+Zálohy si občas stáhni mimo server. Obnova a další detaily jsou v [`DEPLOYMENT.md`](DEPLOYMENT.md).
+
+## Co to stojí
+
+| Část | Cena |
+| --- | --- |
+| GitHub (kód, testy) | zdarma |
+| Oracle Cloud Always Free nebo vlastní PC | zdarma (u PC jen elektřina) |
+| Cloudflare Tunnel + Access | zdarma |
+| Adresa `trycloudflare.com` | zdarma, mění se |
+| Vlastní doména | asi 10 USD ročně (volitelné) |

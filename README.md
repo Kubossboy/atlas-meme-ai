@@ -15,7 +15,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-- Dashboard: http://127.0.0.1:43123
+- Dashboard: http://127.0.0.1:8080 (with Docker Compose; `npm run dev` serves it on http://127.0.0.1:43123)
 - API health: http://127.0.0.1:8741/health
 - OpenAPI: http://127.0.0.1:8741/docs
 
@@ -100,6 +100,9 @@ Phase 5: a twelve-page dashboard (overview, token scanner, wallets, traders, X, 
 Without `X_BEARER_TOKEN` or wallet history, live signals rarely reach `BUY`, because only three of five factors are available. See `docs/PROGRESS.md`.
 
 ## Deploy
+
+**Free, as a website and phone app:** [`docs/FREE_HOSTING.md`](docs/FREE_HOSTING.md) (Czech, step by step: Oracle Cloud Always Free or your own PC, Cloudflare Tunnel, install on the phone home screen).
+
 
 VPS, HTTPS (Caddy, `deploy/Caddyfile`), monitoring, backup (`scripts/backup.sh`), and restore (`scripts/restore.sh`): [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). All published ports bind to `127.0.0.1`. Celery does not run on the Vercel free tier. The dashboard can. The worker needs a machine that stays up.
 

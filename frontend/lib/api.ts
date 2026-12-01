@@ -1,8 +1,21 @@
-export const apiBase =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8741";
+// An empty NEXT_PUBLIC_API_URL means "same origin": the dashboard and the API
+// sit behind one proxy or Cloudflare Tunnel, so the address can change (for
+// example a trycloudflare.com URL) without rebuilding the dashboard.
+const configuredApi = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8741";
+const configuredWs = process.env.NEXT_PUBLIC_WS_URL ?? "ws://127.0.0.1:8741/api/v1/ws";
 
-export const wsUrl =
-  process.env.NEXT_PUBLIC_WS_URL ?? "ws://127.0.0.1:8741/api/v1/ws";
+export const apiBase = configuredApi.replace(/\/$/, "");
+
+export function socketUrl(): string {
+  if (configuredWs) {
+    return configuredWs;
+  }
+  if (typeof window === "undefined") {
+    return "";
+  }
+  const scheme = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${scheme}://${window.location.host}/api/v1/ws`;
+}
 
 let csrfToken: string | null = null;
 

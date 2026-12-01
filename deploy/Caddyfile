@@ -1,13 +1,14 @@
-# Caddy in front of ATLAS MEME AI on a VPS. Copy to /etc/caddy/Caddyfile,
-# replace atlas.example.com with your domain, then `systemctl reload caddy`.
-# Caddy obtains and renews the TLS certificate itself.
+# Public HTTPS with Caddy on the host (alternative to Cloudflare Tunnel).
+# Copy to /etc/caddy/Caddyfile, replace atlas.example.com with your domain,
+# then `systemctl reload caddy`. Caddy obtains and renews the certificate.
 #
-# One origin serves the dashboard and the API, so set in .env:
+# Everything goes to the stack's single entry point (service "proxy",
+# deploy/Caddyfile.local), which splits dashboard and API on one origin.
+# In .env set:
 #   COOKIE_SECURE=true
-#   COOKIE_SAMESITE=lax
 #   CORS_ORIGINS=https://atlas.example.com
-#   NEXT_PUBLIC_API_URL=https://atlas.example.com
-#   NEXT_PUBLIC_WS_URL=wss://atlas.example.com/api/v1/ws
+#   NEXT_PUBLIC_API_URL=        (empty: same origin)
+#   NEXT_PUBLIC_WS_URL=         (empty: same origin)
 
 atlas.example.com {
 	encode zstd gzip
@@ -20,15 +21,8 @@ atlas.example.com {
 		-Server
 	}
 
-	# API, WebSocket, and health go to FastAPI. Caddy forwards WebSocket upgrades.
-	@api path /api/* /health /docs /openapi.json
-	handle @api {
-		reverse_proxy 127.0.0.1:8741
-	}
-
-	handle {
-		reverse_proxy 127.0.0.1:43123
-	}
+	# Caddy forwards WebSocket upgrades (/api/v1/ws) automatically.
+	reverse_proxy 127.0.0.1:8080
 
 	log {
 		output file /var/log/caddy/atlas-access.log {

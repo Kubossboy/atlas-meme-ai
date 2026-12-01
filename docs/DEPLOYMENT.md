@@ -1,5 +1,7 @@
 # Deployment
 
+Free setup in Czech, step by step (Oracle Cloud Always Free or your own PC, Cloudflare Tunnel, phone app): [`FREE_HOSTING.md`](FREE_HOSTING.md).
+
 ATLAS MEME AI runs 24/7 on one VPS with Docker Compose. GitHub Actions only tests and builds; it is not the trading runtime. Paper trading only: nothing here can sign or submit a Solana transaction.
 
 ## What runs
@@ -11,8 +13,13 @@ ATLAS MEME AI runs 24/7 on one VPS with Docker Compose. GitHub Actions only test
 | `backend` | FastAPI; applies Alembic migrations on start | `${API_BIND_HOST:-127.0.0.1}:8741` | unless-stopped |
 | `worker` | Celery worker + beat: collectors, scoring, paper cycle (60 s), retention (daily) | none | unless-stopped |
 | `frontend` | Next.js dashboard | `${DASHBOARD_BIND_HOST:-127.0.0.1}:43123` | unless-stopped |
+| `proxy` | Caddy, single entry point: dashboard + API on one origin (`deploy/Caddyfile.local`) | `${PROXY_BIND_HOST:-127.0.0.1}:8080` | unless-stopped |
+| `tunnel-quick` (profile `quick-tunnel`) | Cloudflare quick tunnel to the proxy, random `trycloudflare.com` HTTPS address | none | unless-stopped |
+| `tunnel` (profile `tunnel`) | Cloudflare named tunnel to the proxy (`CLOUDFLARE_TUNNEL_TOKEN`) | none | unless-stopped |
 
-Every port binds to `127.0.0.1` by default. **Docker-published ports bypass `ufw`**, so a `0.0.0.0` binding would put Postgres and Redis on the internet. Remote access goes through Caddy with TLS.
+Every port binds to `127.0.0.1` by default. **Docker-published ports bypass `ufw`**, so a `0.0.0.0` binding would put Postgres and Redis on the internet. Open the dashboard at `http://127.0.0.1:8080` (the proxy). Remote access goes through Cloudflare Tunnel (no open ports) or Caddy with TLS on the host.
+
+The dashboard is built with empty `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL`, so it calls the API on its own origin. The API accepts a browser `Origin` that is either in `CORS_ORIGINS` or equal to the request's own host, so a tunnel address works without extra configuration.
 
 `backend` and `worker` use host networking (the original build host had no outbound route from the Docker bridge). They reach Postgres and Redis on `127.0.0.1`.
 
@@ -49,12 +56,12 @@ DASHBOARD_PASSWORD=<long unique password>
 SESSION_SECRET=<output of: openssl rand -hex 32>
 POSTGRES_PASSWORD=<output of: openssl rand -hex 24>
 
-# HTTPS behind Caddy on one domain (see below)
+# HTTPS through Cloudflare Tunnel or Caddy on one domain
 COOKIE_SECURE=true
 COOKIE_SAMESITE=lax
 CORS_ORIGINS=https://atlas.example.com
-NEXT_PUBLIC_API_URL=https://atlas.example.com
-NEXT_PUBLIC_WS_URL=wss://atlas.example.com/api/v1/ws
+NEXT_PUBLIC_API_URL=                       # empty: same origin
+NEXT_PUBLIC_WS_URL=
 
 # Optional provider keys (see comments in .env.example)
 HELIUS_API_KEY=
@@ -75,7 +82,20 @@ curl -s http://127.0.0.1:8741/health
 
 Then open the dashboard (after Caddy below), sign in, enable `multi-signal` in **Strategy Lab**, and press **Start**.
 
-## HTTPS with Caddy
+## HTTPS with Cloudflare Tunnel (no open ports)
+
+Quick test address, no account or domain needed (changes on every restart):
+
+```bash
+docker compose --profile quick-tunnel up -d
+docker compose logs tunnel-quick | grep trycloudflare.com
+```
+
+Permanent address: create a tunnel in Cloudflare Zero Trust (Networks → Tunnels), add a public hostname with service `HTTP` → `127.0.0.1:8080`, put the token in `CLOUDFLARE_TUNNEL_TOKEN`, and run `docker compose --profile tunnel up -d`. Add a Cloudflare Access application with an email policy for a second sign-in in front of the dashboard. With a tunnel, the firewall can block all inbound traffic except SSH.
+
+The quick tunnel could not be exercised from the build sandbox (its DNS blocks `api.trycloudflare.com`); the proxy, same-origin API, WebSocket, and PWA install checks were verified locally through `http://127.0.0.1:8080`.
+
+## HTTPS with Caddy on the host (alternative)
 
 Install Caddy on the host (<https://caddyserver.com/docs/install#debian-ubuntu-raspbian>), then:
 
@@ -85,7 +105,7 @@ sudo sed -i 's/atlas.example.com/your.domain/' /etc/caddy/Caddyfile
 sudo systemctl reload caddy
 ```
 
-`deploy/Caddyfile` serves the dashboard and proxies `/api/*` (including the WebSocket at `/api/v1/ws`), `/health`, and `/docs` to the API on one origin, with HSTS and basic security headers. Caddy obtains the certificate itself. The API trusts `X-Forwarded-For` only from `127.0.0.1`, so rate limits and sign-in lockouts see the real client address.
+`deploy/Caddyfile` forwards everything to the stack's proxy on `127.0.0.1:8080`, which serves the dashboard and the API (including the WebSocket at `/api/v1/ws`) on one origin. It adds HSTS and basic security headers. Caddy obtains the certificate itself. The API trusts `X-Forwarded-For` only from `127.0.0.1`, so rate limits and sign-in lockouts see the real client address.
 
 Firewall: allow only SSH and HTTP/HTTPS.
 
@@ -93,7 +113,11 @@ Firewall: allow only SSH and HTTP/HTTPS.
 sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable
 ```
 
-The `NEXT_PUBLIC_*` URLs are baked into the dashboard at build time. After changing them, run `docker compose up -d --build frontend`.
+The `NEXT_PUBLIC_*` URLs are baked into the dashboard at build time; leave them empty unless the dashboard and API are on different domains. After changing them, run `docker compose up -d --build frontend`.
+
+## Phone app (PWA)
+
+The dashboard has a web app manifest and icons. On Android (Chrome) use **Install app**; on iPhone (Safari) use **Share → Add to Home Screen**. It opens full screen with its own icon. There is deliberately no offline cache, so it never shows stale numbers as live. Chrome reported no installability errors in a Pixel 7 emulation.
 
 ## Updating
 

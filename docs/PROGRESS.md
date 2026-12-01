@@ -110,6 +110,17 @@ Delivered:
 
 Verified on 2026-12-01: **79 passed** (`cd backend && .venv/bin/pytest`). In Docker, all five services became healthy, every port listened on `127.0.0.1` only, the worker collected live DexScreener, Jupiter, and RPC data, and the ledger wrote one deposit. A backup, a deliberate deletion of snapshots, and a restore recovered the data with a passing ledger check. Killing the worker process made Docker restart it, healthy within 45 seconds. `docker compose down` and `up` kept one deposit. The images were built in the session's sandbox with its proxy certificate added in a throwaway Dockerfile copy; the repository Dockerfiles are unchanged and are built in CI without it. The Phase 6 CI run passed all four jobs on GitHub, including `e2e`.
 
+## After Phase 7: free hosting, Cloudflare Tunnel, phone app
+
+- **Single entry point:** Compose service `proxy` (Caddy, `deploy/Caddyfile.local`) serves the dashboard and the API on one origin at `http://127.0.0.1:8080`.
+- **Same-origin dashboard:** the Docker build leaves `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` empty, so the dashboard calls the API and WebSocket on its own address. The API accepts a browser `Origin` equal to the request host as well as `CORS_ORIGINS` (tests cover a tunnel host and a cross-site refusal).
+- **Cloudflare Tunnel:** Compose profiles `quick-tunnel` (random `trycloudflare.com` address, no account) and `tunnel` (named tunnel with `CLOUDFLARE_TUNNEL_TOKEN`). `deploy/Caddyfile` now forwards to the proxy.
+- **PWA:** web app manifest, icons, and Apple web app metadata, so the dashboard installs to a phone home screen. No offline cache on purpose.
+- **Fonts bundled** (`geist` package) so image builds no longer need Google Fonts.
+- **`docs/FREE_HOSTING.md`:** Czech step-by-step guide for Oracle Cloud Always Free or an own PC, Cloudflare Tunnel and Access, and installing on the phone.
+
+Verified on 2026-12-01: **81 passed** (backend). Lint and build passed. With Postgres, Redis, API, worker, and the proxy in Docker and the dashboard built for same origin, a Pixel 7 emulation signed in through `http://127.0.0.1:8080`, every API call went to that origin, the WebSocket connected, Chrome reported no installability errors, and nothing overflowed horizontally. Not verified here: the Cloudflare tunnel itself (the sandbox's DNS blocks `api.trycloudflare.com`), and the frontend Docker image (the sandbox proxy broke `npm ci` inside the build; the CI `compose` job builds it).
+
 ## Known limitations
 
 - Token discovery is DexScreener's latest profile list, not a full scan of every launchpad.

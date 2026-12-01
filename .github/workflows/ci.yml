@@ -181,6 +181,12 @@ jobs:
           done
           docker compose ps
           curl -sf http://127.0.0.1:8741/health | python3 -m json.tool
+      - name: Proxy serves dashboard, API, and PWA manifest on one origin
+        run: |
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/health -o /dev/null && break; sleep 2; done
+          curl -sf http://127.0.0.1:8080/health | python3 -m json.tool
+          curl -sf http://127.0.0.1:8080/ -o /dev/null
+          curl -sf http://127.0.0.1:8080/manifest.webmanifest | python3 -c "import json,sys; m=json.load(sys.stdin); assert m['display']=='standalone', m"
       - name: Ports bind to localhost only
         run: |
           docker compose ps --format '{{.Ports}}' | grep -v '^$' | tee ports.txt

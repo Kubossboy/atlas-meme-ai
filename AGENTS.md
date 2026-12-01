@@ -35,7 +35,7 @@ backend/app/collectors/   Celery jobs that persist observations
 backend/app/workers/      Celery app and heartbeat
 backend/alembic/          Migrations 0001_initial, 0002_domain, 0003_paper_ledger
 scripts/                  backup.sh, restore.sh
-deploy/                   Caddyfile
+deploy/                   Caddyfile (host HTTPS), Caddyfile.local (Compose proxy on :8080)
 ```
 
 The API and worker use the host network so they can reach Postgres and Redis on `127.0.0.1` and the public internet. The Docker bridge in the original build environment had no outbound route. Postgres is published on `5432`, Redis on `6379`.
@@ -155,4 +155,4 @@ Spec section 17. Backend: `tests/test_paper.py` (ledger and fills), `tests/test_
 
 ### Phase 7 — Deployment (done)
 
-Spec section 18 and `docs/DEPLOYMENT.md`. Ports bind to 127.0.0.1; keep it that way (Docker bypasses ufw). Back up with `scripts/backup.sh`, restore with `scripts/restore.sh`, check the book with `python -m app.paper.check`. Retention runs daily and never deletes trading records. CI builds and runs the Compose stack. Do not put secrets in CI logs.
+Spec section 18, `docs/DEPLOYMENT.md`, and the Czech free-hosting guide `docs/FREE_HOSTING.md`. The Compose `proxy` service is the single entry point (`127.0.0.1:8080`); the dashboard image is built same-origin (empty `NEXT_PUBLIC_*`), and Cloudflare Tunnel profiles `quick-tunnel` and `tunnel` point at the proxy. Ports bind to 127.0.0.1; keep it that way (Docker bypasses ufw). Back up with `scripts/backup.sh`, restore with `scripts/restore.sh`, check the book with `python -m app.paper.check`. Retention runs daily and never deletes trading records. CI builds and runs the Compose stack. Do not put secrets in CI logs.

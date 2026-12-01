@@ -15,7 +15,7 @@ from fastapi import WebSocket
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import COOKIE_NAME, read_token
+from app.auth import COOKIE_NAME, origin_allowed, read_token
 from app.config import get_settings
 from app.health import build_health
 from app.logging_setup import get_logger
@@ -150,8 +150,7 @@ async def collect_events(session: AsyncSession, cursors: Cursors) -> list[dict]:
 
 async def health_socket(websocket: WebSocket) -> None:
     settings = get_settings()
-    origin = websocket.headers.get("origin")
-    if origin and origin not in settings.cors_origin_list:
+    if not origin_allowed(websocket.headers.get("origin"), websocket.headers.get("host"), settings):
         await websocket.close(code=4403)
         return
     username = read_token(websocket.cookies.get(COOKIE_NAME), settings)

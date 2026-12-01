@@ -43,12 +43,12 @@ cd frontend && npm run lint && npm run build
 cd frontend && npm run e2e   # needs a seeded e2e stack, see AGENTS.md
 ```
 
-Dashboard: http://127.0.0.1:43123 (`atlas` / `atlas-local-dev` in development). Health: http://127.0.0.1:8741/health.
+Dashboard: http://127.0.0.1:8080 through the Compose proxy, or http://127.0.0.1:43123 with `npm run dev` (`atlas` / `atlas-local-dev` in development). Health: http://127.0.0.1:8741/health.
 
 ## Next step
 
 No phase remains. Pick from Known limitations in `docs/PROGRESS.md` with the owner (for example: X data, Helius wallet history, a paper-book reset with epochs, notifications). Update `docs/PROGRESS.md` after each change.
 
-Operations: `docs/DEPLOYMENT.md` (install, Caddy, backup, restore, ledger check).
+Operations: `docs/DEPLOYMENT.md` (install, Cloudflare Tunnel or Caddy, backup, restore, ledger check). The owner's free setup, in Czech: `docs/FREE_HOSTING.md`.
 
 Note: the bot trades only when the `multi-signal` strategy is enabled in Strategy Lab, and live signals rarely reach `BUY` without X or wallet data (confidence 0.55 < 0.6). See `docs/PROGRESS.md`.
