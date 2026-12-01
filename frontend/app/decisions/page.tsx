@@ -1,5 +1,6 @@
 "use client";
 
+import { BrainCircuit } from "lucide-react";
 import { useState } from "react";
 
 import { EmptyState, Loaded, PageHeader, Section, Status } from "@/components/atlas/ui";
@@ -20,6 +21,7 @@ export default function DecisionsPage() {
   return (
     <>
       <PageHeader
+        icon={BrainCircuit}
         title="AI Decision Engine"
         description="Deterministic multi-factor scores. Missing factors are left out and the remaining weights renormalized. Risk checks can veto any BUY."
       />

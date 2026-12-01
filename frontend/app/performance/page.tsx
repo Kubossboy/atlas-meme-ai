@@ -1,5 +1,6 @@
 "use client";
 
+import { ChartLine } from "lucide-react";
 import { EquityChart } from "@/components/atlas/equity-chart";
 import { EmptyState, Loaded, PageHeader, Pnl, Section, Stat, StatGrid } from "@/components/atlas/ui";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -14,6 +15,7 @@ export default function PerformancePage() {
   return (
     <>
       <PageHeader
+        icon={ChartLine}
         title="Performance Analytics"
         description="Statistics over closed paper positions. These are simulated, in-sample results and are not evidence that a strategy is profitable."
       />

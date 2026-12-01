@@ -1,5 +1,6 @@
 "use client";
 
+import { ScrollText } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { EmptyState, Loaded, PageHeader, Section, Status } from "@/components/atlas/ui";
@@ -47,6 +48,7 @@ export default function LogsPage() {
   return (
     <>
       <PageHeader
+        icon={ScrollText}
         title="Activity Logs"
         description="System events, provider collection results, sign-ins, setting changes, paper cycles, and risk rejections, newest first."
       />

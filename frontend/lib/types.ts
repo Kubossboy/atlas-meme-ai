@@ -199,6 +199,7 @@ export type Portfolio = {
   drawdown_pct?: string;
   starting_capital?: string;
   snapshots: number;
+  limits?: Record<string, string | number>;
 };
 
 export type PortfolioPoint = {

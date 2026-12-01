@@ -1,5 +1,6 @@
 "use client";
 
+import { Users } from "lucide-react";
 import Link from "next/link";
 
 import { EmptyState, Loaded, PageHeader, Section, Status } from "@/components/atlas/ui";
@@ -15,6 +16,7 @@ export default function TradersPage() {
   return (
     <>
       <PageHeader
+        icon={Users}
         title="Trader Intelligence"
         description="Tracked callers and how their calls performed. Reliability comes from measured price moves after each call, never from follower counts."
         actions={

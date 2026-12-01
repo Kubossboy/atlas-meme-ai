@@ -1,5 +1,6 @@
 "use client";
 
+import { PieChart } from "lucide-react";
 import { EquityChart } from "@/components/atlas/equity-chart";
 import { EmptyState, Loaded, PageHeader, Section, Stat, StatGrid } from "@/components/atlas/ui";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -15,6 +16,7 @@ export default function PortfolioPage() {
   return (
     <>
       <PageHeader
+        icon={PieChart}
         title="Portfolio"
         description="Cash is the sum of the paper ledger. Equity is cash plus open positions marked at the latest stored price."
       />

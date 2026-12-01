@@ -12,23 +12,63 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SessionContext } from "@/components/atlas/session";
 import { Status } from "@/components/atlas/ui";
+import {
+  ArrowLeftRight,
+  BrainCircuit,
+  ChartLine,
+  Ellipsis,
+  FlaskConical,
+  LayoutDashboard,
+  MessageCircle,
+  PieChart,
+  Radar,
+  ScrollText,
+  Settings,
+  ShieldCheck,
+  Users,
+  Wallet,
+  X as Close,
+  type LucideIcon,
+} from "lucide-react";
 import { ApiError, api, apiBase, browserMode, clearCsrf, socketUrl } from "@/lib/api";
 import type { Health } from "@/lib/types";
 
-export const NAV = [
-  { href: "/", label: "Overview" },
-  { href: "/tokens", label: "Token Scanner" },
-  { href: "/wallets", label: "Smart Wallets" },
-  { href: "/traders", label: "Trader Intelligence" },
-  { href: "/social", label: "X Intelligence" },
-  { href: "/decisions", label: "AI Decision Engine" },
-  { href: "/trades", label: "Live Paper Trades" },
-  { href: "/portfolio", label: "Portfolio" },
-  { href: "/performance", label: "Performance" },
-  { href: "/strategies", label: "Strategy Lab" },
-  { href: "/logs", label: "Activity Logs" },
-  { href: "/settings", label: "Settings" },
-] as const;
+type NavItem = { href: string; label: string; icon: LucideIcon; short: string };
+
+export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
+  {
+    label: "Trading",
+    items: [
+      { href: "/", label: "Overview", icon: LayoutDashboard, short: "Home" },
+      { href: "/trades", label: "Live Paper Trades", icon: ArrowLeftRight, short: "Trades" },
+      { href: "/portfolio", label: "Portfolio", icon: PieChart, short: "Portfolio" },
+      { href: "/performance", label: "Performance", icon: ChartLine, short: "Stats" },
+    ],
+  },
+  {
+    label: "Markets",
+    items: [
+      { href: "/tokens", label: "Token Scanner", icon: Radar, short: "Scanner" },
+      { href: "/decisions", label: "AI Decision Engine", icon: BrainCircuit, short: "Signals" },
+      { href: "/wallets", label: "Smart Wallets", icon: Wallet, short: "Wallets" },
+      { href: "/traders", label: "Trader Intelligence", icon: Users, short: "Traders" },
+      { href: "/social", label: "X Intelligence", icon: MessageCircle, short: "X" },
+    ],
+  },
+  {
+    label: "System",
+    items: [
+      { href: "/strategies", label: "Strategy Lab", icon: FlaskConical, short: "Strategy" },
+      { href: "/logs", label: "Activity Logs", icon: ScrollText, short: "Logs" },
+      { href: "/settings", label: "Settings", icon: Settings, short: "Settings" },
+    ],
+  },
+];
+
+export const NAV: NavItem[] = NAV_GROUPS.flatMap((group) => group.items);
+
+/** The mobile tab bar shows these; the rest live behind "More". */
+const MOBILE_TABS = ["/", "/tokens", "/trades", "/portfolio"];
 
 type SessionState = "loading" | "anonymous" | "authenticated" | "offline";
 
@@ -201,6 +241,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<SessionState>("loading");
   const [username, setUsername] = useState("");
   const { health, socket } = useHealthSocket(session === "authenticated");
+  const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -272,67 +313,85 @@ export function Shell({ children }: { children: ReactNode }) {
     );
   }
 
+  const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
+  const current = NAV.find((item) => isActive(item.href));
+  const engineAge = health?.checks.worker.age_seconds;
+
   return (
     <SessionContext.Provider value={value}>
-      <div className="flex min-h-screen flex-col lg:flex-row">
-        <aside className="border-b border-sidebar-border bg-sidebar lg:sticky lg:top-0 lg:h-screen lg:w-56 lg:shrink-0 lg:border-r lg:border-b-0">
-          <div className="flex items-center justify-between gap-2 px-4 py-3">
-            <Link href="/" className="font-mono text-sm font-semibold tracking-widest text-sidebar-foreground">
-              ATLAS<span className="text-gain"> MEME AI</span>
-            </Link>
-            <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
-              paper
+      <div className="flex min-h-screen bg-background">
+        {/* Desktop sidebar */}
+        <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar lg:flex">
+          <Link href="/" className="flex items-center gap-2.5 px-5 py-5">
+            <Logo />
+            <span className="flex flex-col leading-tight">
+              <span className="text-sm font-semibold tracking-wide text-sidebar-foreground">ATLAS</span>
+              <span className="text-[11px] text-muted-foreground">Meme AI · paper</span>
             </span>
-          </div>
-          <nav aria-label="Pages" className="overflow-x-auto px-2 pb-2 lg:overflow-visible">
-            <ul className="flex gap-1 lg:flex-col">
-              {NAV.map((item) => {
-                const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
-                return (
-                  <li key={item.href} className="shrink-0">
-                    <Link
-                      href={item.href}
-                      aria-current={active ? "page" : undefined}
-                      className={`block rounded-md px-3 py-2 text-sm whitespace-nowrap transition-colors ${
-                        active
-                          ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
-                          : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
-                      }`}
-                    >
-                      {item.label}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
+          </Link>
+          <nav aria-label="Pages" className="flex-1 overflow-y-auto px-3">
+            {NAV_GROUPS.map((group) => (
+              <div key={group.label} className="mb-4">
+                <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">{group.label}</p>
+                <ul className="flex flex-col gap-0.5">
+                  {group.items.map((item) => {
+                    const active = isActive(item.href);
+                    const Icon = item.icon;
+                    return (
+                      <li key={item.href}>
+                        <Link
+                          href={item.href}
+                          aria-current={active ? "page" : undefined}
+                          className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors ${
+                            active
+                              ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
+                          }`}
+                        >
+                          <Icon className={`size-4 ${active ? "text-gain" : ""}`} aria-hidden />
+                          {item.label}
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
           </nav>
-        </aside>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs text-muted-foreground lg:px-6">
-            <div className="flex flex-wrap items-center gap-2" aria-live="polite">
-              <span>{browserMode ? "Engine" : "Backend"}</span>
-              <Status value={health?.status ?? "connecting"} />
-              {health && browserMode ? (
-                <>
-                  <span>last pass {health.checks.worker.age_seconds ?? "—"} s ago</span>
-                  <span className="font-mono">{health.execution_mode} · live trading off</span>
-                </>
-              ) : null}
-              {health && !browserMode ? (
-                <>
-                  <span>db</span>
-                  <Status value={health.checks.database.status} />
-                  <span>redis</span>
-                  <Status value={health.checks.redis.status} />
-                  <span>worker</span>
-                  <Status value={health.checks.worker.status} />
-                  <span className="font-mono">{health.execution_mode} · live trading off</span>
-                </>
-              ) : null}
-              {browserMode ? null : <span>socket {socket}</span>}
+          <div className="m-3 flex flex-col gap-2 rounded-xl border border-sidebar-border bg-card p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">{browserMode ? "Engine" : "Backend"}</span>
+              <Status value={health?.status ?? "connecting"} pulse={health?.status === "ok"} />
             </div>
-            <div className="flex items-center gap-2">
-              <span>{username}</span>
+            <p className="text-muted-foreground">
+              {browserMode
+                ? engineAge == null
+                  ? "Waiting for the first pass…"
+                  : `Last pass ${engineAge} s ago · every 60 s`
+                : health
+                  ? `db ${health.checks.database.status} · worker ${health.checks.worker.status}`
+                  : "Connecting…"}
+            </p>
+            <p className="flex items-center gap-1.5 text-muted-foreground">
+              <ShieldCheck className="size-3.5 text-gain" aria-hidden />
+              Paper only · live trading off
+            </p>
+          </div>
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Top bar */}
+          <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border bg-background/85 px-4 py-2.5 backdrop-blur lg:px-8">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Link href="/" className="lg:hidden" aria-label="ATLAS overview">
+                <Logo />
+              </Link>
+              <span className="truncate text-sm font-medium">{current?.label ?? "ATLAS"}</span>
+            </div>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground" aria-live="polite">
+              <span className="hidden sm:inline">{browserMode ? "Browser engine" : socket === "connected" ? "Live" : `Socket ${socket}`}</span>
+              <Status value={health?.status ?? "connecting"} pulse={health?.status === "ok"} />
+              <span className="hidden max-w-32 truncate md:inline">{username}</span>
               {browserMode ? null : (
                 <Button type="button" size="sm" variant="outline" onClick={() => void logout()}>
                   Sign out
@@ -341,14 +400,100 @@ export function Shell({ children }: { children: ReactNode }) {
             </div>
           </div>
           {browserMode ? (
-            <p className="border-b border-border px-4 py-2 text-xs text-muted-foreground lg:px-6">
+            <p className="border-b border-border bg-surface-2 px-4 py-2 text-xs text-muted-foreground lg:px-8">
               Browser mode: the paper bot runs every minute while this page is open, and the account is stored in this
               browser only. Back it up in Settings. Paper only; nothing is ever signed or sent.
             </p>
           ) : null}
-          <main className="flex w-full max-w-[1400px] flex-col gap-6 px-4 py-5 lg:px-6">{children}</main>
+          <main className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 pt-6 pb-28 lg:px-8 lg:pb-10">{children}</main>
         </div>
+
+        {/* Mobile tab bar */}
+        <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-sidebar/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
+          <ul className="grid grid-cols-5">
+            {MOBILE_TABS.map((href) => {
+              const item = NAV.find((x) => x.href === href)!;
+              const Icon = item.icon;
+              const active = isActive(href);
+              return (
+                <li key={href}>
+                  <Link
+                    href={href}
+                    aria-current={active ? "page" : undefined}
+                    className={`flex flex-col items-center gap-1 py-2.5 text-[11px] ${active ? "text-foreground" : "text-muted-foreground"}`}
+                  >
+                    <Icon className={`size-5 ${active ? "text-gain" : ""}`} aria-hidden />
+                    {item.short}
+                  </Link>
+                </li>
+              );
+            })}
+            <li>
+              <button
+                type="button"
+                onClick={() => setMoreOpen(true)}
+                aria-expanded={moreOpen}
+                className={`flex w-full flex-col items-center gap-1 py-2.5 text-[11px] ${
+                  current && !MOBILE_TABS.includes(current.href) ? "text-foreground" : "text-muted-foreground"
+                }`}
+              >
+                <Ellipsis className="size-5" aria-hidden />
+                More
+              </button>
+            </li>
+          </ul>
+        </nav>
+        {moreOpen ? (
+          <div className="fixed inset-0 z-40 flex flex-col justify-end bg-black/60 lg:hidden" onClick={() => setMoreOpen(false)}>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="All pages"
+              className="rounded-t-2xl border-t border-border bg-sidebar p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <p className="text-sm font-semibold">All pages</p>
+                <button type="button" onClick={() => setMoreOpen(false)} className="rounded-lg p-2 text-muted-foreground" aria-label="Close">
+                  <Close className="size-5" aria-hidden />
+                </button>
+              </div>
+              <ul className="grid grid-cols-3 gap-2">
+                {NAV.map((item) => {
+                  const Icon = item.icon;
+                  const active = isActive(item.href);
+                  return (
+                    <li key={item.href}>
+                      <Link
+                        href={item.href}
+                        onClick={() => setMoreOpen(false)}
+                        aria-current={active ? "page" : undefined}
+                        className={`flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 text-center text-xs ${
+                          active ? "border-gain/40 bg-sidebar-accent text-foreground" : "border-border text-muted-foreground"
+                        }`}
+                      >
+                        <Icon className="size-5" aria-hidden />
+                        {item.short}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </div>
+        ) : null}
       </div>
     </SessionContext.Provider>
+  );
+}
+
+function Logo() {
+  return (
+    <span className="flex size-8 items-center justify-center rounded-lg border border-gain/30 bg-gain/10" aria-hidden>
+      <svg viewBox="0 0 24 24" className="size-4.5 text-gain" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 20 12 4l8 16" />
+        <path d="M8.5 14h7" stroke="#e9edf2" />
+      </svg>
+    </span>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { MessageCircle } from "lucide-react";
 import Link from "next/link";
 
 import { EmptyState, Loaded, PageHeader, Section, Status } from "@/components/atlas/ui";
@@ -17,6 +18,7 @@ export default function SocialPage() {
   return (
     <>
       <PageHeader
+        icon={MessageCircle}
         title="X Intelligence"
         description="Posts from X and the contract-address calls extracted from them. A ticker alone never becomes a call."
         actions={

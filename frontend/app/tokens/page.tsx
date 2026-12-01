@@ -3,11 +3,13 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useMemo, useState } from "react";
 
-import { EmptyState, Loaded, PageHeader, Pnl, Section, Status } from "@/components/atlas/ui";
+import { Radar } from "lucide-react";
+
+import { ChangeChip, EmptyState, Loaded, Meter, PageHeader, Section, Status, TokenAvatar } from "@/components/atlas/ui";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { EMPTY, ago, compactUsd, num, pctPoints, price, short, toNum } from "@/lib/format";
+import { EMPTY, ago, compactUsd, num, price, short, toNum } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
 import type { Page, TokenDetail, TokenRow } from "@/lib/types";
 
@@ -151,6 +153,7 @@ function Scanner() {
     <>
       <PageHeader
         title="Token Scanner"
+        icon={Radar}
         description="Solana tokens discovered from DexScreener's latest profiles, with the latest stored snapshot and signal for each."
       />
       {selected ? <TokenDetailPanel mint={selected} onClose={() => select(null)} /> : null}
@@ -213,8 +216,8 @@ function Scanner() {
                     <TableHead className="text-right">Volume 24h</TableHead>
                     <TableHead className="text-right">Market cap</TableHead>
                     <TableHead>Decision</TableHead>
-                    <TableHead className="text-right">Score</TableHead>
-                    <TableHead className="text-right">Safety</TableHead>
+                    <TableHead>Score</TableHead>
+                    <TableHead>Safety</TableHead>
                     <TableHead>Data</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -222,21 +225,28 @@ function Scanner() {
                   {rows.map((row) => (
                     <TableRow key={row.mint} data-state={row.mint === selected ? "selected" : undefined}>
                       <TableCell>
-                        <button type="button" className="text-left hover:underline" onClick={() => select(row.mint)}>
-                          <span className="font-medium">{row.symbol ?? "?"}</span>
-                          <span className="ml-2 font-mono text-xs text-muted-foreground">{short(row.mint)}</span>
+                        <button type="button" className="group flex items-center gap-2.5 text-left" onClick={() => select(row.mint)}>
+                          <TokenAvatar symbol={row.symbol} />
+                          <span className="flex min-w-0 flex-col leading-tight">
+                            <span className="max-w-36 truncate font-medium group-hover:underline">{row.symbol ?? "?"}</span>
+                            <span className="font-mono text-[11px] text-muted-foreground">{short(row.mint)}</span>
+                          </span>
                         </button>
                       </TableCell>
-                      <TableCell className="text-right font-mono">{price(row.price_usd)}</TableCell>
+                      <TableCell className="text-right font-mono tabular-nums">{price(row.price_usd)}</TableCell>
                       <TableCell className="text-right">
-                        <Pnl value={row.price_change_24h}>{pctPoints(row.price_change_24h, 1)}</Pnl>
+                        <ChangeChip value={row.price_change_24h} />
                       </TableCell>
-                      <TableCell className="text-right font-mono">{compactUsd(row.liquidity_usd)}</TableCell>
-                      <TableCell className="text-right font-mono">{compactUsd(row.volume_h24)}</TableCell>
-                      <TableCell className="text-right font-mono">{compactUsd(row.market_cap)}</TableCell>
+                      <TableCell className="text-right font-mono tabular-nums">{compactUsd(row.liquidity_usd)}</TableCell>
+                      <TableCell className="text-right font-mono tabular-nums">{compactUsd(row.volume_h24)}</TableCell>
+                      <TableCell className="text-right font-mono tabular-nums">{compactUsd(row.market_cap)}</TableCell>
                       <TableCell>{row.signal ? <Status value={row.signal.action} /> : EMPTY}</TableCell>
-                      <TableCell className="text-right font-mono">{num(row.signal?.score, 1)}</TableCell>
-                      <TableCell className="text-right font-mono">{num(row.signal?.safety_score, 0)}</TableCell>
+                      <TableCell>
+                        <Meter value={row.signal?.score} label={`Score for ${row.symbol ?? "token"}`} />
+                      </TableCell>
+                      <TableCell>
+                        <Meter value={row.signal?.safety_score} good={55} warn={40} label={`Safety for ${row.symbol ?? "token"}`} />
+                      </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
                         {row.quality} · {ago(row.observed_at ?? row.retrieved_at)}
                       </TableCell>

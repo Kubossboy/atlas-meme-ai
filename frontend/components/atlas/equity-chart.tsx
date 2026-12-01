@@ -1,38 +1,61 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import { AreaSeries, ColorType, createChart, type IChartApi, type ISeriesApi, type UTCTimestamp } from "lightweight-charts";
+import { useEffect, useRef, useState } from "react";
+import { AreaSeries, ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type ISeriesApi, type UTCTimestamp } from "lightweight-charts";
 
 import type { PortfolioPoint } from "@/lib/types";
 
-/** Equity over time from stored portfolio snapshots. Draws nothing it was not given. */
-export function EquityChart({ points, height = 220 }: { points: PortfolioPoint[]; height?: number }) {
+// lightweight-charts parses hex and rgb only, not the oklch/lab theme tokens,
+// so the chart chrome repeats the dark palette values from globals.css.
+const INK_2 = "#949ba6";
+const GRID = "#262b33";
+const ACCENT = "#3d8bfd"; // single series: blue, so the line never reads as gain or loss
+
+/** Equity over time from stored portfolio snapshots, with crosshair and tooltip. */
+export function EquityChart({ points, height = 240 }: { points: PortfolioPoint[]; height?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Area"> | null>(null);
+  const [hover, setHover] = useState<{ value: number; time: number } | null>(null);
 
   useEffect(() => {
     const element = ref.current;
     if (!element) {
       return;
     }
-    // lightweight-charts parses hex and rgb only, not the oklch/lab theme tokens.
-    const muted = "#9399a3";
-    const gain = "#3fb27f";
     const chart = createChart(element, {
       height,
-      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: muted, fontSize: 11 },
-      grid: { vertLines: { visible: false }, horzLines: { color: "rgba(255,255,255,0.05)" } },
-      rightPriceScale: { borderVisible: false },
-      timeScale: { borderVisible: false, timeVisible: true },
-      crosshair: { horzLine: { labelVisible: true }, vertLine: { labelVisible: true } },
+      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: INK_2, fontSize: 11, attributionLogo: false },
+      grid: { vertLines: { visible: false }, horzLines: { color: GRID } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.15, bottom: 0.1 } },
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
+      crosshair: {
+        mode: CrosshairMode.Magnet,
+        vertLine: { color: INK_2, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#20252d" },
+        horzLine: { color: INK_2, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#20252d" },
+      },
+      handleScroll: false,
+      handleScale: false,
     });
     const series = chart.addSeries(AreaSeries, {
-      lineColor: gain,
-      topColor: "rgba(63,178,127,0.18)",
-      bottomColor: "rgba(63,178,127,0)",
+      lineColor: ACCENT,
+      topColor: "rgba(61,139,253,0.22)",
+      bottomColor: "rgba(61,139,253,0)",
       lineWidth: 2,
-      priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerRadius: 4,
+      crosshairMarkerBorderColor: "#14171d",
+      crosshairMarkerBorderWidth: 2,
+      priceFormat: { type: "custom", formatter: (v: number) => `$${v.toFixed(2)}`, minMove: 0.01 },
+    });
+    chart.subscribeCrosshairMove((param) => {
+      const point = param.seriesData.get(series) as { value?: number } | undefined;
+      if (param.time && point?.value !== undefined) {
+        setHover({ value: point.value, time: Number(param.time) });
+      } else {
+        setHover(null);
+      }
     });
     chartRef.current = chart;
     seriesRef.current = series;
@@ -69,5 +92,17 @@ export function EquityChart({ points, height = 220 }: { points: PortfolioPoint[]
     chartRef.current?.timeScale().fitContent();
   }, [points]);
 
-  return <div ref={ref} className="w-full" style={{ height }} role="img" aria-label="Equity history chart" />;
+  return (
+    <div className="relative">
+      <div className="pointer-events-none absolute top-1 left-1 z-10 h-5 text-xs text-muted-foreground" aria-live="polite">
+        {hover ? (
+          <span>
+            <span className="font-medium text-foreground">${hover.value.toFixed(2)}</span>{" "}
+            {new Date(hover.time * 1000).toLocaleString("en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+          </span>
+        ) : null}
+      </div>
+      <div ref={ref} className="w-full" style={{ height }} role="img" aria-label="Account equity over time" />
+    </div>
+  );
 }

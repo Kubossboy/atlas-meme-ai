@@ -1,5 +1,6 @@
 "use client";
 
+import { Settings as SettingsIcon } from "lucide-react";
 import { FormEvent, useState } from "react";
 
 import { EmptyState, Loaded, Notice, PageHeader, Section, Status } from "@/components/atlas/ui";
@@ -399,7 +400,7 @@ export default function SettingsPage() {
   const status = useApi<Overview>("/api/v1/system/status", 10000);
   return (
     <>
-      <PageHeader title="Settings" description="Every change here is saved on the server, audited, and used by the worker on its next cycle." />
+      <PageHeader icon={SettingsIcon} title="Settings" description="Every change here is saved on the server, audited, and used by the worker on its next cycle." />
       <Section title="System controls">
         <Loaded resource={status}>{(body) => <BotControls bot={body.bot} onChange={status.reload} />}</Loaded>
       </Section>

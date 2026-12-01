@@ -1,5 +1,6 @@
 "use client";
 
+import { ArrowLeftRight } from "lucide-react";
 import { EmptyState, Loaded, PageHeader, Section, Status } from "@/components/atlas/ui";
 import { PositionsTable, TradesTable } from "@/components/atlas/widgets";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -23,6 +24,7 @@ export default function TradesPage() {
   return (
     <>
       <PageHeader
+        icon={ArrowLeftRight}
         title="Live Paper Trades"
         description="Simulated positions. Current price is the latest stored observation; closing sells at the simulated executable price with fees."
       />
@@ -60,7 +62,7 @@ export default function TradesPage() {
                       <TableCell className="text-xs text-muted-foreground">{ago(order.created_at)}</TableCell>
                       <TableCell>{order.symbol ?? short(order.mint)}</TableCell>
                       <TableCell>{order.side}</TableCell>
-                      <TableCell className="text-xs">{order.reason}</TableCell>
+                      <TableCell className="text-xs">{order.reason.replaceAll("_", " ")}</TableCell>
                       <TableCell>
                         <Status value={order.status} />
                       </TableCell>

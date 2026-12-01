@@ -1,5 +1,6 @@
 "use client";
 
+import { Wallet } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 
@@ -27,6 +28,7 @@ export default function WalletsPage() {
   return (
     <>
       <PageHeader
+        icon={Wallet}
         title="Smart Wallets"
         description="Wallets observed on chain. Only swaps with a stored realized result count toward performance; uncertain activity is excluded and counted."
         actions={

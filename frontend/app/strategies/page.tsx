@@ -1,5 +1,6 @@
 "use client";
 
+import { FlaskConical } from "lucide-react";
 import { useState } from "react";
 
 import { EmptyState, Loaded, Notice, PageHeader, Section, Status } from "@/components/atlas/ui";
@@ -73,6 +74,7 @@ export default function StrategiesPage() {
   return (
     <>
       <PageHeader
+        icon={FlaskConical}
         title="Strategy Lab"
         description="Strategy configurations and their versions. A disabled strategy keeps scoring, but its BUY signals never open a paper position."
       />
