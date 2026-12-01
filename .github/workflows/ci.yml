@@ -4,6 +4,13 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -150,8 +157,42 @@ jobs:
         run: tail -n 100 api.log web.log
 
   compose:
+    # Build the images, run the whole stack, and exercise backup and the ledger check.
+    # Uses only the sample .env; no secrets are involved.
     runs-on: ubuntu-latest
+    needs: [backend, frontend]
     steps:
       - uses: actions/checkout@v4
       - name: Validate Compose file
-        run: docker compose config
+        run: |
+          cp .env.example .env
+          docker compose config -q
+      - name: Build images
+        run: docker compose build
+      - name: Start stack
+        run: |
+          docker compose up -d
+          for i in $(seq 1 90); do
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' atlas-meme-ai-worker-1 2>/dev/null)" = healthy ] \
+              && curl -sf http://127.0.0.1:43123/ -o /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          docker compose ps
+          curl -sf http://127.0.0.1:8741/health | python3 -m json.tool
+      - name: Ports bind to localhost only
+        run: |
+          docker compose ps --format '{{.Ports}}' | grep -v '^$' | tee ports.txt
+          ! grep -q '0.0.0.0' ports.txt
+      - name: Backup and ledger check
+        run: |
+          scripts/backup.sh
+          ls -l backups
+          docker compose run --rm --no-deps -e RUN_MIGRATIONS=false backend python -m app.paper.check
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 100
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v

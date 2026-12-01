@@ -6,7 +6,7 @@ Read this file, `CLAUDE.md`, `docs/PROGRESS.md`, and `docs/MASTER_SPEC.md` befor
 
 ATLAS MEME AI is a private Solana memecoin intelligence console with autonomous **paper** trading. It collects market data, scores tokens from stored observations, and later phases will simulate trades. It must never sign or submit a real Solana transaction, and it must never ask for or store a wallet private key or seed phrase.
 
-Current status: **Phase 6 testing is in place. Phase 7 deployment hardening is next.**
+Current status: **All seven phases are in place.** Open work is in `docs/PROGRESS.md` under Known limitations.
 
 ## Safety rules
 
@@ -34,6 +34,8 @@ backend/app/providers/    Adapter HTTP client plus one module per provider
 backend/app/collectors/   Celery jobs that persist observations
 backend/app/workers/      Celery app and heartbeat
 backend/alembic/          Migrations 0001_initial, 0002_domain, 0003_paper_ledger
+scripts/                  backup.sh, restore.sh
+deploy/                   Caddyfile
 ```
 
 The API and worker use the host network so they can reach Postgres and Redis on `127.0.0.1` and the public internet. The Docker bridge in the original build environment had no outbound route. Postgres is published on `5432`, Redis on `6379`.
@@ -151,6 +153,6 @@ Spec section 12. Every control must call the API. Build the listed pages only ag
 
 Spec section 17. Backend: `tests/test_paper.py` (ledger and fills), `tests/test_dashboard.py`, `tests/test_ws.py`, `tests/test_reliability.py`. Browser: `frontend/e2e/dashboard.test.mjs` via `npm run e2e` against a stack seeded with `python -m tests.e2e_seed` (seed right before the run; the close test needs a quote under 180 s old). Keep Playwright pinned to the version installed in the build image.
 
-### Phase 7 — Deployment (next)
+### Phase 7 — Deployment (done)
 
-Spec section 18 and `docs/DEPLOYMENT.md`. Tighten the Compose file, CI, backup, and restore steps. Do not put secrets in CI logs.
+Spec section 18 and `docs/DEPLOYMENT.md`. Ports bind to 127.0.0.1; keep it that way (Docker bypasses ufw). Back up with `scripts/backup.sh`, restore with `scripts/restore.sh`, check the book with `python -m app.paper.check`. Retention runs daily and never deletes trading records. CI builds and runs the Compose stack. Do not put secrets in CI logs.

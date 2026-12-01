@@ -65,6 +65,8 @@ class Settings(BaseSettings):
             weak = ("change-me", "atlas-local-dev", "dev-session-secret")
             if any(marker in blob for marker in weak):
                 raise ValueError("production refuses the local default credentials")
+            if ":atlas@" in self.database_url:
+                raise ValueError("production refuses the sample database password; set POSTGRES_PASSWORD")
         return self
 
     @property

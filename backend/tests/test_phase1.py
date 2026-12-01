@@ -100,7 +100,7 @@ async def test_health_reports_database_and_redis(client):
     assert body["execution_mode"] == "paper"
     assert body["paper_only"] is True
     assert body["live_trading_enabled"] is False
-    assert body["phase"] == 6
+    assert body["phase"] == 7
     assert body["checks"]["database"]["status"] == "ok"
     assert body["checks"]["redis"]["status"] == "ok"
     assert body["checks"]["worker"]["status"] == "ok"
@@ -210,7 +210,7 @@ async def test_auth_and_api_skeleton(client):
     assert "needs credentials" in by_provider["x"]["detail"]
     assert by_provider["dexscreener"]["status"] == "unavailable"
     assert payload["bot"]["engines"] == "marking only; no paper orders"
-    assert payload["retention"]["status"] == "unavailable"
+    assert payload["retention"]["status"] == "ok"
 
     tokens = await client.get("/api/v1/tokens")
     assert tokens.status_code == 200

@@ -3,14 +3,14 @@
 This repository is the whole handoff. Do not assume a previous chat. Read, in order:
 
 1. `AGENTS.md` — architecture, conventions, commands, and safety rules.
-2. `docs/PROGRESS.md` — what Phases 1 through 6 delivered, test results, and limitations.
+2. `docs/PROGRESS.md` — what Phases 1 through 7 delivered, test results, and limitations.
 3. `docs/MASTER_SPEC.md` — product source of truth. Section 19 is the phase plan.
 4. `docs/DEPLOYMENT.md` — VPS, TLS, backup, and restore.
 5. `.env.example` — every environment variable and where optional keys come from.
 
 ## What this is
 
-A private Solana memecoin intelligence app with paper trading only. Scoring, the paper ledger and simulator, the twelve-page dashboard, and the section 17 test suites are in place. Phase 7 (deployment hardening) is next.
+A private Solana memecoin intelligence app with paper trading only. All seven phases are in place: data collection, scoring, the paper ledger and simulator, the dashboard, tests, and the hardened Compose deployment. Open work is under Known limitations in `docs/PROGRESS.md`.
 
 ## Safety (do not weaken these)
 
@@ -19,7 +19,8 @@ A private Solana memecoin intelligence app with paper trading only. Scoring, the
 - Provider keys live only in gitignored `.env`. Logging redacts `api-key=` values.
 - Never fabricate prices, tokens, wallets, or posts. Missing data stays null and the provider status stays `unavailable`.
 - Do not persist or submit Jupiter transaction payloads.
-- Never reset the paper book. The starting deposit is written once; history is append-only.
+- Never reset the paper book. The starting deposit is written once; history is append-only. Only `scripts/restore.sh` replaces it.
+- Published Docker ports bind to 127.0.0.1. Do not change them to 0.0.0.0.
 
 ## Where code lives
 
@@ -46,6 +47,8 @@ Dashboard: http://127.0.0.1:43123 (`atlas` / `atlas-local-dev` in development). 
 
 ## Next step
 
-Implement **Phase 7 — Deployment** from `docs/MASTER_SPEC.md` section 18 and `docs/DEPLOYMENT.md`: tighten the Compose file, CI, backup, and restore steps. Do not put secrets in CI logs. When the phase is done, update `docs/PROGRESS.md`.
+No phase remains. Pick from Known limitations in `docs/PROGRESS.md` with the owner (for example: X data, Helius wallet history, a paper-book reset with epochs, notifications). Update `docs/PROGRESS.md` after each change.
+
+Operations: `docs/DEPLOYMENT.md` (install, Caddy, backup, restore, ledger check).
 
 Note: the bot trades only when the `multi-signal` strategy is enabled in Strategy Lab, and live signals rarely reach `BUY` without X or wallet data (confidence 0.55 < 0.6). See `docs/PROGRESS.md`.

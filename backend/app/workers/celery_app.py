@@ -8,6 +8,7 @@ from app.collectors.jobs import (
     collect_keyed,
     collect_solana,
     run_paper_cycle,
+    run_retention,
 )
 from app.config import get_settings
 from app.logging_setup import configure_logging
@@ -34,6 +35,7 @@ celery_app.conf.update(
         "collect-keyed": {"task": "atlas.collect.keyed", "schedule": 300.0},
         "collect-intelligence": {"task": "atlas.collect.intelligence", "schedule": 300.0},
         "paper-cycle": {"task": "atlas.paper.cycle", "schedule": 60.0},
+        "retention": {"task": "atlas.retention", "schedule": 86400.0},
     },
 )
 
@@ -71,6 +73,11 @@ def collect_intelligence_task() -> dict:
 @celery_app.task(name="atlas.paper.cycle")
 def paper_cycle_task() -> dict:
     return run_paper_cycle()
+
+
+@celery_app.task(name="atlas.retention")
+def retention_task() -> dict:
+    return run_retention()
 
 
 @worker_ready.connect

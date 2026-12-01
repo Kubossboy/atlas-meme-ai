@@ -2,7 +2,7 @@
 
 Master spec: `docs/MASTER_SPEC.md`. Agent guide: `AGENTS.md`.
 
-Status on 2026-12-01: **Phase 6 complete. Phase 7 (deployment hardening) is next.**
+Status on 2026-12-01: **Phases 1–7 complete.** The platform is ready to run on a VPS. Remaining work is listed under Known limitations.
 
 ## Phase 1 — Foundation
 
@@ -96,6 +96,20 @@ Fixed because of these tests:
 
 Verified on 2026-12-01: **76 passed** (`cd backend && .venv/bin/pytest`, including the live public-endpoint test). **10 passed** (`cd frontend && npm run e2e` against a local seeded stack). Lint and build passed. The new CI job has not run on GitHub yet at the time of writing.
 
+## Phase 7 — Deployment
+
+Delivered:
+
+- **Compose hardening** (`docker-compose.yml`): every published port binds to `127.0.0.1` (Docker bypasses `ufw`); `POSTGRES_PASSWORD` comes from `.env` and production refuses the sample one; the API trusts proxy headers from `127.0.0.1` only; health checks on all five services, including the dashboard; log rotation (10 MB × 5); grace periods so the worker finishes a paper cycle on shutdown; the worker waits for the API's migrations; Redis capped at 256 MB with `noeviction`; dashboard build URLs from `.env`.
+- **Caddy** (`deploy/Caddyfile`): one HTTPS origin for the dashboard, API, and WebSocket, with HSTS and security headers.
+- **Backup and restore** (`scripts/backup.sh`, `scripts/restore.sh`): verified `pg_dump` archives with rotation; a restore that stops the stack, recreates the database, restores, runs the ledger check, and starts the stack, with a typed confirmation.
+- **Ledger check** (`python -m app.paper.check`): one deposit, ledger cash equals the replay of all fills, quantities and realized PnL match trades, one open position per token, equity identity.
+- **Retention enforcement**: daily `atlas.retention` worker job; trading records are never deleted.
+- **CI**: read-only token permissions, one run per branch at a time, and a `compose` job that builds both images, starts the whole stack, checks that no port binds to `0.0.0.0`, runs a backup, and runs the ledger check. The `e2e` job from Phase 6 stays.
+- **`docs/DEPLOYMENT.md`** rewritten: install, `.env`, Caddy, firewall, updates, monitoring, recovery behavior, backup schedule with off-site copy, restore, retention.
+
+Verified on 2026-12-01: **79 passed** (`cd backend && .venv/bin/pytest`). In Docker, all five services became healthy, every port listened on `127.0.0.1` only, the worker collected live DexScreener, Jupiter, and RPC data, and the ledger wrote one deposit. A backup, a deliberate deletion of snapshots, and a restore recovered the data with a passing ledger check. Killing the worker process made Docker restart it, healthy within 45 seconds. `docker compose down` and `up` kept one deposit. The images were built in the session's sandbox with its proxy certificate added in a throwaway Dockerfile copy; the repository Dockerfiles are unchanged and are built in CI without it. The Phase 6 CI run passed all four jobs on GitHub, including `e2e`.
+
 ## Known limitations
 
 - Token discovery is DexScreener's latest profile list, not a full scan of every launchpad.
@@ -112,9 +126,10 @@ Verified on 2026-12-01: **76 passed** (`cd backend && .venv/bin/pytest`, includi
 - The e2e close-position test needs the seeded quote to be under 180 seconds old, so the seed runs right before the tests.
 - Without `X_BEARER_TOKEN` or reliable wallet history, live signals cannot reach confidence 0.6, so live `BUY` signals are not expected.
 - Not built: reset paper portfolio (it conflicts with the append-only ledger and needs a book-epoch design), notification preferences, backtesting, wallet clusters, holder distribution, per-wallet trade history, narrative and sentiment tracking.
-- Retention periods are documented in `backend/app/retention.py` and are not enforced.
-- Compose runs the API and worker on the host network so outbound provider calls work when the bridge has no route.
+- Compose runs the API and worker on the host network so outbound provider calls work when the bridge has no route. Host networking is Linux-only; Docker Desktop on macOS or Windows needs a bridge-network variant.
+- One worker runs Celery beat in-process. Do not scale the worker service to more than one replica (beat would run twice); the paper cycle's advisory lock prevents double trading but collectors would duplicate requests.
+- No built-in alerting. Point an external uptime monitor at `/health`.
 
 ## Not started
 
-Phase 6 financial and recovery tests, Phase 7 deployment hardening beyond the current Compose file and `docs/DEPLOYMENT.md`.
+Nothing from the seven-phase plan. Open items are the limitations above.

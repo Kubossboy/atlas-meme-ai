@@ -4,7 +4,7 @@ Private Solana memecoin intelligence console. It collects market data, scores to
 
 The product spec is [`docs/MASTER_SPEC.md`](docs/MASTER_SPEC.md). What is already built is [`docs/PROGRESS.md`](docs/PROGRESS.md). People and agents continuing the work should read [`AGENTS.md`](AGENTS.md) or [`CLAUDE.md`](CLAUDE.md) first.
 
-**Current phase: 6 complete. Next work is Phase 7 (deployment hardening), not live trading.**
+**Status: all seven phases complete. Paper trading only; there is no live trading path.**
 
 ## Quick start
 
@@ -101,6 +101,6 @@ Without `X_BEARER_TOKEN` or wallet history, live signals rarely reach `BUY`, bec
 
 ## Deploy
 
-VPS, HTTPS, backup, and restore: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). Celery does not run on the Vercel free tier. The dashboard can. The worker needs a machine that stays up.
+VPS, HTTPS (Caddy, `deploy/Caddyfile`), monitoring, backup (`scripts/backup.sh`), and restore (`scripts/restore.sh`): [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). All published ports bind to `127.0.0.1`. Celery does not run on the Vercel free tier. The dashboard can. The worker needs a machine that stays up.
 
 Pinned on 2026-11-29: Next.js 16.4.6, React 19.3.0, Tailwind 4.3.3, FastAPI 0.165.0, Pydantic 2.14.4, SQLAlchemy 2.1.9, Alembic 1.20.1, Celery 5.7.0, redis-py 8.2.0, psycopg 3.3.9, Uvicorn 0.55.0.

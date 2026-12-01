@@ -247,3 +247,20 @@ def run_paper_cycle() -> dict:
         return {"error": type(exc).__name__}
     finally:
         session.close()
+
+
+def run_retention() -> dict:
+    """Delete observation and log rows past the retention policy. Never trading records."""
+    from app.retention import enforce
+
+    session = session_factory()()
+    try:
+        deleted = enforce(session)
+        log_collect(session, "retention", "retention pass", deleted)
+        session.commit()
+        return deleted
+    except Exception as exc:
+        session.rollback()
+        return {"error": type(exc).__name__}
+    finally:
+        session.close()
