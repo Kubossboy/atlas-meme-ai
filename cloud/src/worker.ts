@@ -1,0 +1,248 @@
+// ATLAS MEME AI on Cloudflare Workers. The Worker serves the dashboard (static
+// assets) and forwards /api/v1 to one Durable Object, which keeps the paper
+// account and runs the engine every minute with an alarm. Everyone can read;
+// only the owner (ATLAS_ADMIN_PASSWORD) can change anything. Paper only: there
+// is no signer and no transaction submission anywhere in this code.
+
+import { DurableObject } from "cloudflare:workers";
+
+import { type ApiContext, LocalApiError, handleApi } from "../../frontend/lib/local/api-core";
+import { cycleOnce, pollWalletsSoon } from "../../frontend/lib/local/cycle";
+import { newState } from "../../frontend/lib/local/engine.js";
+import {
+  CSRF_COOKIE,
+  SESSION_COOKIE,
+  SESSION_DAYS,
+  cookie,
+  passwordMatches,
+  randomToken,
+  readCookie,
+  signSession,
+  verifySession,
+} from "./auth";
+
+export interface Env {
+  ENGINE: DurableObjectNamespace<AtlasEngine>;
+  ASSETS: Fetcher;
+  ATLAS_ADMIN_PASSWORD?: string;
+  HELIUS_API_KEY?: string;
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Any = any;
+
+const CYCLE_MS = 60_000;
+/** Cloudflare's free plan allows 50 outgoing requests per invocation; the market pass uses about 8. */
+const WALLET_REQUEST_BUDGET = 30;
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_LOCK_MS = 15 * 60_000;
+const STATE_PREFIX = "s:";
+const OWNER_ONLY = "Sign in as the owner to change this.";
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "content-type": "application/json; charset=utf-8",
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+};
+
+function json(body: unknown, status = 200, extra: Record<string, string | string[]> = {}): Response {
+  const headers = new Headers(SECURITY_HEADERS);
+  for (const [key, value] of Object.entries(extra)) {
+    for (const v of Array.isArray(value) ? value : [value]) headers.append(key, v);
+  }
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+export class AtlasEngine extends DurableObject<Env> {
+  private state: Any | null = null;
+  private busy = false;
+
+  private async load(): Promise<Any> {
+    if (this.state) return this.state;
+    const stored = await this.ctx.storage.list<unknown>({ prefix: STATE_PREFIX });
+    if (stored.size) {
+      const s: Any = {};
+      for (const [key, value] of stored) s[key.slice(STATE_PREFIX.length)] = value;
+      s.config = { ...newState().config, ...s.config };
+      this.state = s;
+    } else {
+      const s: Any = newState();
+      s.status = "running"; // a fresh account trades on paper right away
+      this.state = s;
+    }
+    return this.state;
+  }
+
+  /** Each top-level field is its own storage value (the per-value limit is 2 MB). */
+  private async persist(): Promise<void> {
+    const s = this.state;
+    if (!s) return;
+    if (Array.isArray(s.equityHistory) && s.equityHistory.length > 2000) {
+      s.equityHistory = s.equityHistory.filter((_: unknown, i: number) => i % 2 === 0);
+    }
+    const entries: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(s)) entries[STATE_PREFIX + key] = value;
+    const existing = await this.ctx.storage.list({ prefix: STATE_PREFIX });
+    const stale = [...existing.keys()].filter((key) => !(key in entries));
+    if (stale.length) await this.ctx.storage.delete(stale);
+    const keys = Object.keys(entries);
+    for (let i = 0; i < keys.length; i += 100) {
+      await this.ctx.storage.put(Object.fromEntries(keys.slice(i, i + 100).map((k) => [k, entries[k]])));
+    }
+  }
+
+  private async ensureAlarm(delayMs = 1000): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > Date.now() + delayMs + CYCLE_MS) await this.ctx.storage.setAlarm(Date.now() + delayMs);
+  }
+
+  async alarm(): Promise<void> {
+    // Arm the next pass first, so a failed pass never stops the engine.
+    await this.ctx.storage.setAlarm(Date.now() + CYCLE_MS);
+    await this.runCycle();
+  }
+
+  private async runCycle(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    const s = await this.load();
+    s._runner ??= { lastRunAt: null, lastError: null };
+    try {
+      await cycleOnce(s, {
+        heliusKey: this.env.HELIUS_API_KEY ?? "",
+        walletRequestBudget: WALLET_REQUEST_BUDGET,
+        missingKeyDetail: "set the HELIUS_API_KEY GitHub secret and redeploy",
+      });
+      s._runner.lastError = null;
+    } catch (error) {
+      s._runner.lastError = error instanceof Error ? error.message : "cycle failed";
+    } finally {
+      s._runner.lastRunAt = Date.now();
+      this.busy = false;
+      await this.persist();
+    }
+  }
+
+  private context(s: Any): ApiContext {
+    return {
+      mode: "cloud",
+      state: s,
+      save: () => undefined, // persisted after every changing request
+      runNow: () => this.ensureAlarm(500),
+      pollWalletsSoon: () => pollWalletsSoon(s),
+      runnerStatus: () => ({ busy: this.busy, lastRunAt: s._runner?.lastRunAt ?? null, lastError: s._runner?.lastError ?? null }),
+      heliusConfigured: Boolean(this.env.HELIUS_API_KEY),
+      emit: () => undefined,
+    };
+  }
+
+  private async loginAllowed(now: number): Promise<{ ok: boolean; record: { failures: number; lockedUntil: number } }> {
+    const record = (await this.ctx.storage.get<{ failures: number; lockedUntil: number }>("auth:login")) ?? { failures: 0, lockedUntil: 0 };
+    return { ok: record.lockedUntil <= now, record };
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    await this.ensureAlarm();
+    const url = new URL(request.url);
+    if (url.pathname === "/internal/ensure") return json({ ok: true });
+    if (url.pathname === "/health") {
+      const s = await this.load();
+      const age = s._runner?.lastRunAt ? Math.round((Date.now() - s._runner.lastRunAt) / 1000) : null;
+      return json({ status: age !== null && age < 180 ? "ok" : "stale", execution_mode: "paper", last_cycle_age_seconds: age });
+    }
+
+    const method = request.method.toUpperCase();
+    const p = url.pathname.replace(/^\/api\/v1/, "");
+    const password = this.env.ATLAS_ADMIN_PASSWORD;
+    const owner = await verifySession(password, readCookie(request, SESSION_COOKIE));
+    const csrfCookie = readCookie(request, CSRF_COOKIE);
+
+    if (p === "/auth/csrf") {
+      const token = csrfCookie ?? randomToken();
+      return json({ csrf_token: token }, 200, { "set-cookie": cookie(CSRF_COOKIE, token, SESSION_DAYS * 86400) });
+    }
+    if (p === "/auth/session") {
+      return json({ authenticated: true, owner, username: owner ? "owner" : "viewer", owner_configured: Boolean(password) });
+    }
+
+    const changing = method !== "GET" && method !== "HEAD";
+    if (changing) {
+      const header = request.headers.get("x-csrf-token");
+      if (!csrfCookie || header !== csrfCookie) return json({ detail: "Missing or invalid CSRF token. Reload the page." }, 403);
+    }
+
+    if (p === "/auth/login" && method === "POST") {
+      if (!password) return json({ detail: "Owner sign-in is not set up: add the ATLAS_ADMIN_PASSWORD GitHub secret and redeploy." }, 503);
+      const now = Date.now();
+      const gate = await this.loginAllowed(now);
+      if (!gate.ok) return json({ detail: "Too many failed sign-ins. Try again in 15 minutes." }, 429);
+      const body = (await request.json().catch(() => ({}))) as { password?: unknown };
+      if (!(await passwordMatches(password, String(body.password ?? "")))) {
+        const failures = gate.record.lockedUntil && gate.record.lockedUntil <= now ? 1 : gate.record.failures + 1;
+        await this.ctx.storage.put("auth:login", { failures, lockedUntil: failures >= LOGIN_MAX_FAILURES ? now + LOGIN_LOCK_MS : 0 });
+        return json({ detail: "Wrong password." }, 401);
+      }
+      await this.ctx.storage.put("auth:login", { failures: 0, lockedUntil: 0 });
+      const token = await signSession(password, now);
+      return json({ authenticated: true, owner: true, username: "owner" }, 200, {
+        "set-cookie": cookie(SESSION_COOKIE, token, SESSION_DAYS * 86400),
+      });
+    }
+    if (p === "/auth/logout" && method === "POST") {
+      return json({ authenticated: true, owner: false, username: "viewer" }, 200, { "set-cookie": cookie(SESSION_COOKIE, "", 0) });
+    }
+
+    // Reads are public; every change needs the owner session.
+    if (changing && !owner) return json({ detail: OWNER_ONLY }, 403);
+
+    const s = await this.load();
+    if (p === "/cloud/export" && method === "GET") {
+      if (!owner) return json({ detail: OWNER_ONLY }, 403);
+      return json(s, 200, { "content-disposition": `attachment; filename="atlas-cloud-${new Date().toISOString().slice(0, 10)}.json"` });
+    }
+    if (p === "/cloud/import" && method === "POST") {
+      const backup = (await request.json().catch(() => null)) as Any;
+      if (backup?.version !== 2 || !Array.isArray(backup.positions) || !Array.isArray(backup.trades)) {
+        return json({ detail: "This is not an ATLAS account backup." }, 422);
+      }
+      delete backup.walletTracking?.key;
+      backup.log = [{ id: backup.nextId ?? 1, at: Date.now(), kind: "settings", text: "account restored from a backup" }, ...(backup.log ?? [])];
+      backup.nextId = (backup.nextId ?? 1) + 1;
+      backup._runner = s._runner;
+      this.state = backup;
+      await this.persist();
+      await this.ensureAlarm(500);
+      return json({ ok: true, positions: backup.positions.length, trades: backup.trades.length });
+    }
+
+    try {
+      const result = await handleApi(this.context(s), method, url.pathname + url.search, changing ? await request.json().catch(() => undefined) : undefined);
+      if (changing) await this.persist();
+      return json(result);
+    } catch (error) {
+      if (error instanceof LocalApiError) return json({ detail: error.message }, error.status);
+      return json({ detail: "Internal error." }, 500);
+    }
+  }
+}
+
+function engine(env: Env) {
+  return env.ENGINE.get(env.ENGINE.idFromName("main"));
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/") || url.pathname === "/health") {
+      const origin = request.headers.get("origin");
+      if (origin && origin !== url.origin && request.method !== "GET") return json({ detail: "Cross-origin request refused." }, 403);
+      return engine(env).fetch(request);
+    }
+    return env.ASSETS.fetch(request);
+  },
+
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await engine(env).fetch("https://engine/internal/ensure");
+  },
+} satisfies ExportedHandler<Env>;

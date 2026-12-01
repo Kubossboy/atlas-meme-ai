@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { browserMode } from "@/lib/api";
+import { api, browserMode, cloudMode } from "@/lib/api";
+import { useSession } from "@/components/atlas/session";
 import { mutate, useApi } from "@/lib/use-api";
 import type { Overview, PaperSettings, SocialAccount } from "@/lib/types";
 
@@ -326,7 +327,12 @@ function Providers() {
             </TableBody>
           </Table>
           <p className="text-xs text-muted-foreground">
-            {browserMode ? "Browser mode: the Helius key is set above. " : ""}API keys are set only in the server&apos;s .env file (HELIUS_API_KEY, BIRDEYE_API_KEY, X_BEARER_TOKEN, JUPITER_API_KEY). The dashboard never accepts or shows them.
+            {browserMode
+              ? "Browser mode: the Helius key is set above. "
+              : cloudMode
+                ? "Cloud mode: the Helius key is the HELIUS_API_KEY GitHub secret, deployed as a Cloudflare secret. "
+                : ""}
+            API keys are set only in the server&apos;s .env file (HELIUS_API_KEY, BIRDEYE_API_KEY, X_BEARER_TOKEN, JUPITER_API_KEY). The dashboard never accepts or shows them.
           </p>
         </div>
       )}
@@ -437,6 +443,69 @@ function HeliusKey() {
   );
 }
 
+function CloudAccount() {
+  const { owner, requestSignIn } = useSession();
+  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+
+  async function exportAccount() {
+    try {
+      const state = await api<unknown>("/api/v1/cloud/export");
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `atlas-cloud-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(link.href);
+    } catch (error) {
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : "Download failed" });
+    }
+  }
+
+  async function importAccount(file: File | undefined) {
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (parsed?.version !== 2 || !Array.isArray(parsed.positions)) throw new Error("this is not an ATLAS account backup");
+      if (!window.confirm("Replace the shared cloud account with this backup? Everyone will see the restored account.")) return;
+      const result = await api<{ positions: number; trades: number }>("/api/v1/cloud/import", { method: "POST", body: JSON.stringify(parsed) });
+      setMessage({ tone: "info", text: `Backup restored: ${result.positions} positions, ${result.trades} fills.` });
+      window.dispatchEvent(new CustomEvent("atlas:portfolio"));
+      window.dispatchEvent(new CustomEvent("atlas:paper_trades"));
+    } catch (error) {
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : "Import failed" });
+    }
+  }
+
+  if (!owner) {
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="text-sm text-muted-foreground">The shared account runs on Cloudflare. Sign in as the owner to download or restore a backup.</p>
+        <Button type="button" variant="outline" className="w-fit" onClick={requestSignIn}>
+          Owner sign-in
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">
+        One shared account runs on Cloudflare. To move the account from a browser, download its backup in browser mode and restore it here.
+        The Helius key is a Cloudflare secret and is never part of a backup.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" onClick={() => void exportAccount()}>
+          Download backup
+        </Button>
+        <label className="inline-flex h-8 cursor-pointer items-center rounded-lg border border-border px-2.5 text-sm">
+          Restore backup
+          <input type="file" accept="application/json" className="sr-only" onChange={(e) => void importAccount(e.target.files?.[0])} />
+        </label>
+      </div>
+      {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+    </div>
+  );
+}
+
 function BrowserAccount() {
   const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
 
@@ -506,7 +575,13 @@ export default function SettingsPage() {
       <PageHeader
         icon={SettingsIcon}
         title="Settings"
-        description={browserMode ? "Every change here is saved in this browser and used by the engine on its next cycle." : "Every change here is saved on the server, audited, and used by the worker on its next cycle."}
+        description={
+          browserMode
+            ? "Every change here is saved in this browser and used by the engine on its next cycle."
+            : cloudMode
+              ? "Every change here is saved in the shared cloud account and used on the next minute's pass. Only the owner can change it."
+              : "Every change here is saved on the server, audited, and used by the worker on its next cycle."
+        }
       />
       <Section title="System controls">
         <Loaded resource={status}>{(body) => <BotControls bot={body.bot} onChange={status.reload} />}</Loaded>
@@ -524,7 +599,7 @@ export default function SettingsPage() {
       <div id="watchlist" className="scroll-mt-4">
         <Section
           title="Wallet watchlist"
-          description={browserMode ? "Up to 25 public addresses of traders to follow, e.g. from Kolscan, GMGN or Axiom profiles. Their buys feed the smart money factor." : undefined}
+          description={browserMode || cloudMode ? "Up to 25 public addresses of traders to follow, e.g. from Kolscan, GMGN or Axiom profiles. Their buys feed the smart money factor." : undefined}
         >
           <WatchlistEditor />
         </Section>
@@ -545,6 +620,11 @@ export default function SettingsPage() {
       {browserMode ? (
         <Section title="Browser account">
           <BrowserAccount />
+        </Section>
+      ) : null}
+      {cloudMode ? (
+        <Section title="Cloud account">
+          <CloudAccount />
         </Section>
       ) : null}
       <Section title="Notification preferences">

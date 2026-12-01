@@ -140,48 +140,62 @@ export function dueWallets(tracking, wallets, now, limit = 8) {
  * Polls due wallets and appends new events to `tracking` (mutated):
  * { cursors: {address: {lastSignature, polledAt, error}}, events: [], status }
  */
-export async function pollWallets(key, tracking, wallets, now = Date.now()) {
+export async function pollWallets(key, tracking, wallets, now = Date.now(), options = {}) {
   tracking.cursors ??= {};
   tracking.events ??= [];
   if (!key) {
-    tracking.status = "unavailable: no Helius API key in Settings";
+    tracking.status = `unavailable: ${options.missingKeyDetail ?? "no Helius API key in Settings"}`;
     return { polled: 0, added: 0 };
   }
   if (!wallets.length) {
     tracking.status = "unavailable: no wallets in the watchlist";
     return { polled: 0, added: 0 };
   }
+  let budget = options.maxRequests ?? Infinity;
   const seen = new Set(tracking.events.map((e) => `${e.signature}:${e.mint}`));
   let added = 0;
   let polled = 0;
   let failure = null;
   for (const wallet of dueWallets(tracking, wallets, now)) {
+    if (budget < 2) break;
     const cursor = tracking.cursors[wallet] ?? {};
+    let lastDone = cursor.lastSignature ?? null;
     try {
       const params = { limit: SIGNATURES_PER_POLL, commitment: "confirmed" };
       if (cursor.lastSignature) params.until = cursor.lastSignature;
+      budget -= 1;
       const signatures = (await rpc(key, "getSignaturesForAddress", [wallet, params])) ?? [];
-      const fresh = signatures.filter(
-        (s) => !s.err && (cursor.lastSignature || (s.blockTime ?? 0) * 1000 >= now - BOOTSTRAP_WINDOW_MS),
-      );
-      for (const sig of fresh) {
-        const tx = await rpc(key, "getTransaction", [
-          sig.signature,
-          { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" },
-        ]);
-        for (const event of eventsFromTransaction(tx, wallet, sig.signature)) {
-          const id = `${event.signature}:${event.mint}`;
-          if (seen.has(id)) continue;
-          seen.add(id);
-          tracking.events.push({ ...event, at: event.at ?? (sig.blockTime ? sig.blockTime * 1000 : now) });
-          added += 1;
+      // Oldest first, so running out of budget never skips a transaction.
+      const ordered = [...signatures].reverse();
+      let complete = true;
+      for (const sig of ordered) {
+        const wanted = !sig.err && (cursor.lastSignature || (sig.blockTime ?? 0) * 1000 >= now - BOOTSTRAP_WINDOW_MS);
+        if (wanted) {
+          if (budget < 1) {
+            complete = false;
+            break;
+          }
+          budget -= 1;
+          const tx = await rpc(key, "getTransaction", [
+            sig.signature,
+            { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" },
+          ]);
+          for (const event of eventsFromTransaction(tx, wallet, sig.signature)) {
+            const id = `${event.signature}:${event.mint}`;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            tracking.events.push({ ...event, at: event.at ?? (sig.blockTime ? sig.blockTime * 1000 : now) });
+            added += 1;
+          }
         }
+        lastDone = sig.signature;
       }
-      tracking.cursors[wallet] = { lastSignature: signatures[0]?.signature ?? cursor.lastSignature ?? null, polledAt: now, error: null };
+      // An unfinished wallet keeps its old poll time so it comes back first.
+      tracking.cursors[wallet] = { lastSignature: lastDone, polledAt: complete ? now : cursor.polledAt ?? 0, error: null };
       polled += 1;
     } catch (error) {
       failure = error instanceof Error ? error.message : "Helius request failed";
-      tracking.cursors[wallet] = { ...cursor, polledAt: now, error: failure };
+      tracking.cursors[wallet] = { ...cursor, lastSignature: lastDone, polledAt: now, error: failure };
       if (/key|rate limit/.test(failure)) break;
     }
   }

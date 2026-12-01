@@ -31,6 +31,7 @@ A private Solana memecoin intelligence app with paper trading only. All seven ph
 - `backend/app/collectors/` — Celery jobs and Postgres persistence.
 - `backend/app/paper/` — paper ledger, execution simulator, risk limits, exits, and the 60-second cycle.
 - `frontend/lib/local/` — browser mode: the engine and an in-browser `/api/v1` used by the GitHub Pages build (https://kubossboy.github.io/atlas-meme-ai/, `NEXT_PUBLIC_ATLAS_MODE=browser`). Keep `engine.js` in step with `backend/app/paper` and `backend/app/intelligence`; test with `node --test frontend/lib/local/engine.test.mjs frontend/lib/local/wallets.test.mjs`.
+- `cloud/` — Cloudflare Worker + Durable Object: the shared, owner-editable deployment (`NEXT_PUBLIC_ATLAS_MODE=cloud`). It reuses `frontend/lib/local/api-core.ts` and `cycle.ts`; deployed by `.github/workflows/cloud.yml`. Local run: `cd cloud && npm ci && npx wrangler dev` with `ATLAS_ADMIN_PASSWORD` in `cloud/.dev.vars` (gitignored), after a cloud-mode build of `frontend/out`.
 - `backend/app/modules/catalog.py` — the eleven spec modules.
 - `backend/alembic/versions/` — schema. Add a new revision; do not rewrite shipped ones.
 

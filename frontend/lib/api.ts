@@ -72,6 +72,10 @@ export class ApiError extends Error {
 
 /** Browser mode: the dashboard runs the engine itself (GitHub Pages, no server). */
 export const browserMode = process.env.NEXT_PUBLIC_ATLAS_MODE === "browser";
+/** Cloud mode: a static dashboard served by the Cloudflare Worker in cloud/, same origin, no WebSocket. */
+export const cloudMode = process.env.NEXT_PUBLIC_ATLAS_MODE === "cloud";
+/** Both static modes poll instead of opening a WebSocket. */
+export const staticMode = browserMode || cloudMode;
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();

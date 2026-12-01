@@ -134,3 +134,33 @@ test("pollWallets records buys from Helius responses and moves the cursor", asyn
     globalThis.fetch = original;
   }
 });
+
+test("a request budget stops polling without skipping transactions", async () => {
+  const now = 1_700_000_100_000;
+  const sigs = ["s3", "s2", "s1"].map((signature) => ({ signature, blockTime: 1_700_000_000, err: null }));
+  const fetched = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    let result;
+    if (body.method === "getSignaturesForAddress") result = body.params[1].until ? sigs.slice(0, sigs.findIndex((x) => x.signature === body.params[1].until)) : sigs;
+    else {
+      fetched.push(body.params[0]);
+      result = tx({ post: [bal(WALLET, MINT + body.params[0], 1)] });
+    }
+    return { ok: true, status: 200, json: async () => ({ result }) };
+  };
+  try {
+    const tracking = {};
+    await pollWallets("key", tracking, [WALLET], now, { maxRequests: 3 });
+    assert.deepEqual(fetched, ["s1", "s2"]);
+    assert.equal(tracking.cursors[WALLET].lastSignature, "s2");
+    assert.equal(tracking.cursors[WALLET].polledAt, 0);
+    await pollWallets("key", tracking, [WALLET], now, { maxRequests: 3 });
+    assert.deepEqual(fetched, ["s1", "s2", "s3"]);
+    assert.equal(tracking.events.length, 3);
+    assert.equal(tracking.cursors[WALLET].polledAt, now);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

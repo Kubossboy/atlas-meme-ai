@@ -149,6 +149,18 @@ The owner asked for top-trader wallets (Fomo, Axiom). Neither offers a public AP
 
 Verified on 2026-12-01: 20 browser tests pass (`engine.test.mjs`, `wallets.test.mjs`, including a mocked Helius poll). In Chromium against the export, with Helius mocked: saving a key ran the test call, the key stayed out of the account backup, a watched wallet's buy appeared on the Smart Wallets page, and no page had errors. A real Helius key was not available in the sandbox.
 
+## Shared cloud deployment (Cloudflare Workers, free plan)
+
+The owner wanted one dashboard that everyone sees, running without an open tab, that the owner can still change from the page.
+
+- `cloud/`: one Worker (`src/worker.ts`) serves the dashboard (static export built with `NEXT_PUBLIC_ATLAS_MODE=cloud`, Workers static assets) and forwards `/api/*` and `/health` to one Durable Object (`AtlasEngine`, SQLite storage, free plan). The object keeps the paper account (each top-level field is its own storage value) and runs a pass every 60 seconds with an alarm; a cron every 5 minutes re-arms the alarm if it is lost.
+- Shared code: `frontend/lib/local/api-core.ts` (the `/api/v1` routes, used by browser mode through `server.ts` and by the Worker) and `cycle.ts` (wallet poll, market fetch, paper cycle, used by `runner.ts` and the Worker). Wallet polling takes a request budget (30 per pass) because the free plan allows 50 outgoing requests per invocation; it works oldest first so the budget never skips a transaction.
+- Access: every GET is public. Changes need the owner session: `POST /auth/login` checks `ATLAS_ADMIN_PASSWORD` (constant-time), sets an HMAC-signed `HttpOnly; Secure; SameSite=Strict` cookie for 30 days, and every change also needs the double-submit CSRF token. Five wrong passwords lock sign-in for 15 minutes. Cross-origin changes are refused. `POST /execution/orders` still answers 403. Changing the password ends every session.
+- Dashboard in cloud mode: viewers see everything and get an "Owner sign-in" button; a viewer's change answers "Sign in as the owner to change this." Settings, Cloud account: owner-only backup download and restore (a browser-mode backup restores into the cloud). The Helius key is the `HELIUS_API_KEY` secret.
+- `.github/workflows/cloud.yml`: on push to `main` or `phase-4-paper-trading` (and by hand) it tests the engine, builds the cloud export, typechecks the Worker, and with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set deploys with `wrangler deploy --secrets-file` (password at least 12 characters), then checks `/health`. Owner steps in Czech: `docs/FREE_HOSTING.md`.
+
+Verified on 2026-12-01 with `wrangler dev` (workerd) locally: the first alarm pass fetched live DexScreener and Jupiter data and scored tokens; viewer changes got 403, missing CSRF 403, cross-origin 403, wrong password 401, five failures locked sign-in, the owner could pause, edit the watchlist, export and restore; a second browser saw the restored account; the dashboard loaded with no page errors. One engine pass costs about 1-2 ms CPU in Node for the scoring plus JSON parsing of the provider responses; the free plan's 10 ms CPU limit was not measured on Cloudflare itself. Not deployed from the sandbox: it needs the owner's Cloudflare account.
+
 ## Known limitations
 
 - Token discovery is DexScreener's latest profile list, not a full scan of every launchpad.

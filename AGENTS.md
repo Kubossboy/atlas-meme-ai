@@ -23,7 +23,10 @@ Current status: **All seven phases are in place.** Open work is in `docs/PROGRES
 ```
 frontend/                 Next.js 16 dashboard (port 43123). Pages in app/<route>/page.tsx,
                           shell and widgets in components/atlas/, polling hook lib/use-api.ts.
-                          lib/local/: browser mode engine + API for the GitHub Pages build
+                          lib/local/: engine, api-core.ts (/api/v1 routes) and cycle.ts shared by
+                          browser mode (GitHub Pages) and cloud mode
+cloud/                    Cloudflare Worker + Durable Object: shared deployment, owner sign-in,
+                          minute alarm; deployed by .github/workflows/cloud.yml
 backend/app/api/          FastAPI routes. Public /health. Versioned /api/v1 (v1.py, dashboard.py)
 backend/app/auth.py       Single-user session cookie, scrypt check, CSRF
 backend/app/safety.py     Paper-only and secret-material guards

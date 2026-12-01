@@ -30,7 +30,7 @@ import {
   X as Close,
   type LucideIcon,
 } from "lucide-react";
-import { ApiError, api, apiBase, browserMode, clearCsrf, socketUrl } from "@/lib/api";
+import { ApiError, api, apiBase, browserMode, clearCsrf, cloudMode, socketUrl, staticMode } from "@/lib/api";
 import type { Health } from "@/lib/types";
 
 type NavItem = { href: string; label: string; icon: LucideIcon; short: string };
@@ -80,24 +80,35 @@ function useHealthSocket(enabled: boolean): { health: Health | null; socket: str
     if (!enabled) {
       return;
     }
-    if (browserMode) {
-      // No server: run the engine in this tab and read its health like the API.
+    if (staticMode) {
+      // Browser mode runs the engine in this tab; cloud mode polls the Worker.
+      // Either way, read health like the API and refresh pages after each pass.
       let stopped = false;
+      let lastPass: string | null | undefined;
       const poll = async () => {
-        const { startRunner } = await import("@/lib/local/runner");
-        startRunner();
+        if (browserMode) {
+          const { startRunner } = await import("@/lib/local/runner");
+          startRunner();
+        }
         try {
           const status = await api<{ health: Health }>("/api/v1/system/status");
           if (!stopped) {
             setHealth(status.health);
-            setSocket("browser engine");
+            setSocket(browserMode ? "browser engine" : "cloud engine");
+            const pass = status.health.checks.worker.last_heartbeat;
+            if (cloudMode && lastPass !== undefined && pass !== lastPass) {
+              for (const channel of ["tokens", "signals", "paper_trades", "portfolio", "wallets"]) {
+                window.dispatchEvent(new CustomEvent(`atlas:${channel}`));
+              }
+            }
+            lastPass = pass ?? null;
           }
         } catch {
           // keep the last health
         }
       };
       void poll();
-      const timer = window.setInterval(() => void poll(), 5000);
+      const timer = window.setInterval(() => void poll(), browserMode ? 5000 : 15000);
       return () => {
         stopped = true;
         window.clearInterval(timer);
@@ -144,7 +155,7 @@ function useHealthSocket(enabled: boolean): { health: Health | null; socket: str
   return { health, socket };
 }
 
-function LoginForm({ onSignedIn }: { onSignedIn: (username: string) => void }) {
+function LoginForm({ onSignedIn, onCancel }: { onSignedIn: (username: string) => void; onCancel?: () => void }) {
   const formId = useId();
   const errorId = useId();
   const usernameRef = useRef<HTMLInputElement>(null);
@@ -166,7 +177,7 @@ function LoginForm({ onSignedIn }: { onSignedIn: (username: string) => void }) {
       const body = await api<{ username: string }>("/api/v1/auth/login", {
         method: "POST",
         body: JSON.stringify({
-          username: String(data.get("username") ?? ""),
+          username: cloudMode ? "owner" : String(data.get("username") ?? ""),
           password: String(data.get("password") ?? ""),
         }),
       });
@@ -174,7 +185,7 @@ function LoginForm({ onSignedIn }: { onSignedIn: (username: string) => void }) {
       onSignedIn(body.username);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Sign-in failed");
-      usernameRef.current?.focus();
+      (cloudMode ? form.querySelector<HTMLInputElement>("#password") : usernameRef.current)?.focus();
     } finally {
       setPending(false);
     }
@@ -184,14 +195,16 @@ function LoginForm({ onSignedIn }: { onSignedIn: (username: string) => void }) {
     <Card className="mx-auto mt-16 w-full max-w-md">
       <CardHeader>
         <CardTitle>
-          <h1 id={formId}>Sign in to ATLAS MEME AI</h1>
+          <h1 id={formId}>{cloudMode ? "Owner sign-in" : "Sign in to ATLAS MEME AI"}</h1>
         </CardTitle>
-        <CardDescription>Private single-user console. Paper trading only.</CardDescription>
+        <CardDescription>
+          {cloudMode ? "Everyone can watch. Sign in with the owner password to change settings. Paper trading only." : "Private single-user console. Paper trading only."}
+        </CardDescription>
       </CardHeader>
       <CardContent>
         <form method="post" action={`${apiBase}/api/v1/auth/login`} aria-labelledby={formId} onSubmit={onSubmit} noValidate>
           <FieldGroup>
-            <Field data-invalid={error ? true : undefined}>
+            <Field data-invalid={error ? true : undefined} hidden={cloudMode}>
               <FieldLabel htmlFor="username">Username</FieldLabel>
               <Input
                 ref={usernameRef}
@@ -202,7 +215,7 @@ function LoginForm({ onSignedIn }: { onSignedIn: (username: string) => void }) {
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
-                required
+                required={!cloudMode}
                 className="min-h-11"
                 aria-invalid={error ? true : undefined}
                 aria-describedby={error ? errorId : undefined}
@@ -229,6 +242,11 @@ function LoginForm({ onSignedIn }: { onSignedIn: (username: string) => void }) {
             <Button type="submit" className="min-h-11" disabled={pending}>
               {pending ? "Signing in" : "Sign in"}
             </Button>
+            {onCancel ? (
+              <Button type="button" variant="outline" className="min-h-11" onClick={onCancel}>
+                Cancel
+              </Button>
+            ) : null}
           </FieldGroup>
         </form>
       </CardContent>
@@ -240,15 +258,18 @@ export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [session, setSession] = useState<SessionState>("loading");
   const [username, setUsername] = useState("");
+  const [owner, setOwner] = useState(!cloudMode);
+  const [signInOpen, setSignInOpen] = useState(false);
   const { health, socket } = useHealthSocket(session === "authenticated");
   const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    api<{ username: string }>("/api/v1/auth/session")
+    api<{ username: string; owner?: boolean }>("/api/v1/auth/session")
       .then((body) => {
         if (!cancelled) {
           setUsername(body.username);
+          setOwner(body.owner ?? true);
           setSession("authenticated");
         }
       })
@@ -264,9 +285,16 @@ export function Shell({ children }: { children: ReactNode }) {
 
   const signedOut = useCallback(() => {
     clearCsrf();
+    if (cloudMode) {
+      // viewers keep reading; only the owner session ends
+      setOwner(false);
+      setUsername("viewer");
+      return;
+    }
     setSession("anonymous");
   }, []);
-  const value = useMemo(() => ({ username, signedOut }), [username, signedOut]);
+  const requestSignIn = useCallback(() => setSignInOpen(true), []);
+  const value = useMemo(() => ({ username, signedOut, owner, requestSignIn }), [username, signedOut, owner, requestSignIn]);
 
   async function logout() {
     try {
@@ -360,11 +388,11 @@ export function Shell({ children }: { children: ReactNode }) {
           </nav>
           <div className="m-3 flex flex-col gap-2 rounded-xl border border-sidebar-border bg-card p-3 text-xs">
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">{browserMode ? "Engine" : "Backend"}</span>
+              <span className="text-muted-foreground">{staticMode ? "Engine" : "Backend"}</span>
               <Status value={health?.status ?? "connecting"} pulse={health?.status === "ok"} />
             </div>
             <p className="text-muted-foreground">
-              {browserMode
+              {staticMode
                 ? engineAge == null
                   ? "Waiting for the first pass…"
                   : `Last pass ${engineAge} s ago · every 60 s`
@@ -389,10 +417,16 @@ export function Shell({ children }: { children: ReactNode }) {
               <span className="truncate text-sm font-medium">{current?.label ?? "ATLAS"}</span>
             </div>
             <div className="flex items-center gap-2 text-xs text-muted-foreground" aria-live="polite">
-              <span className="hidden sm:inline">{browserMode ? "Browser engine" : socket === "connected" ? "Live" : `Socket ${socket}`}</span>
+              <span className="hidden sm:inline">
+                {browserMode ? "Browser engine" : cloudMode ? "Cloud engine" : socket === "connected" ? "Live" : `Socket ${socket}`}
+              </span>
               <Status value={health?.status ?? "connecting"} pulse={health?.status === "ok"} />
               <span className="hidden max-w-32 truncate md:inline">{username}</span>
-              {browserMode ? null : (
+              {browserMode ? null : cloudMode && !owner ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => setSignInOpen(true)}>
+                  Owner sign-in
+                </Button>
+              ) : (
                 <Button type="button" size="sm" variant="outline" onClick={() => void logout()}>
                   Sign out
                 </Button>
@@ -403,6 +437,13 @@ export function Shell({ children }: { children: ReactNode }) {
             <p className="border-b border-border bg-surface-2 px-4 py-2 text-xs text-muted-foreground lg:px-8">
               Browser mode: the paper bot runs every minute while this page is open, and the account is stored in this
               browser only. Back it up in Settings. Paper only; nothing is ever signed or sent.
+            </p>
+          ) : null}
+          {cloudMode ? (
+            <p className="border-b border-border bg-surface-2 px-4 py-2 text-xs text-muted-foreground lg:px-8">
+              Shared paper account on Cloudflare: the bot runs every minute, also when nobody has the page open, and everyone
+              sees the same account. {owner ? "You are signed in as the owner." : "Only the owner can change settings."} Paper
+              only; nothing is ever signed or sent.
             </p>
           ) : null}
           <main className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 pt-6 pb-28 lg:px-8 lg:pb-10">{children}</main>
@@ -443,6 +484,19 @@ export function Shell({ children }: { children: ReactNode }) {
             </li>
           </ul>
         </nav>
+        {signInOpen ? (
+          <div className="fixed inset-0 z-50 overflow-y-auto bg-black/70 px-4" role="dialog" aria-modal="true" aria-label="Owner sign-in">
+            <LoginForm
+              onCancel={() => setSignInOpen(false)}
+              onSignedIn={(name) => {
+                setUsername(name);
+                setOwner(true);
+                setSignInOpen(false);
+                clearCsrf();
+              }}
+            />
+          </div>
+        ) : null}
         {moreOpen ? (
           <div className="fixed inset-0 z-40 flex flex-col justify-end bg-black/60 lg:hidden" onClick={() => setMoreOpen(false)}>
             <div

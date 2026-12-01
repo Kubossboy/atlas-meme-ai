@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 
 import { EmptyState, Loaded, PageHeader, Pnl, Section, Status } from "@/components/atlas/ui";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { browserMode } from "@/lib/api";
+import { staticMode } from "@/lib/api";
 import { EMPTY, ago, num, pct, short, signedUsd } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
 import type { Page, WalletRow } from "@/lib/types";
@@ -164,7 +164,7 @@ function BrowserWallets() {
 }
 
 export default function WalletsPage() {
-  return browserMode ? <BrowserWallets /> : <ServerWallets />;
+  return staticMode ? <BrowserWallets /> : <ServerWallets />;
 }
 
 function ServerWallets() {
