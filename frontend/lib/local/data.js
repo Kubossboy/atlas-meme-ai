@@ -139,6 +139,45 @@ async function jupiterPrices(mints) {
   return out;
 }
 
+const NOT_MEMES = new Set(["xstocks", "stocks", "rwa", "equities", "lst", "stablecoin"]);
+const QUOTES = new Set([SOL_MINT, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]);
+
+/** A Jupiter tokens v2 row as a market row (24h change is already percent). */
+export function tokenFromJupiter(t, observedAt) {
+  const stats = t?.stats24h ?? {};
+  const volume = num(stats.buyVolume) != null || num(stats.sellVolume) != null ? (num(stats.buyVolume) ?? 0) + (num(stats.sellVolume) ?? 0) : null;
+  return {
+    mint: t.id,
+    symbol: t.symbol ?? null,
+    name: t.name ?? null,
+    priceUsd: num(t.usdPrice),
+    liquidityUsd: num(t.liquidity),
+    volume24h: volume,
+    priceChange24h: num(stats.priceChange),
+    marketCap: num(t.mcap ?? t.fdv),
+    pairUrl: null,
+    observedAt,
+  };
+}
+
+/** Jupiter rows for the given mints (20 per request). */
+async function jupiterTokens(mints) {
+  const rows = [];
+  for (let i = 0; i < mints.length; i += 20) {
+    const body = await getJson(`${JUP_TOKENS}?query=${mints.slice(i, i + 20).join(",")}`);
+    rows.push(...(Array.isArray(body) ? body : []));
+  }
+  return rows;
+}
+
+/** Trending Solana tokens on Jupiter, without stocks, stablecoins and quote assets. */
+async function jupiterTrending() {
+  const body = await getJson("https://api.jup.ag/tokens/v2/toptrending/1h?limit=50");
+  return (Array.isArray(body) ? body : [])
+    .filter((t) => typeof t?.id === "string" && !QUOTES.has(t.id) && !(t.tags ?? []).some((tag) => NOT_MEMES.has(tag)))
+    .map((t) => t.id);
+}
+
 const isRateLimit = (error) => /HTTP 429/.test(error?.message ?? "");
 
 /**
@@ -149,9 +188,10 @@ const isRateLimit = (error) => /HTTP 429/.test(error?.message ?? "");
  * `cache` (mutated, kept in the account state) holds the discovered mints,
  * the last DexScreener row per token, and a back-off time. Discovery runs at
  * most every 5 minutes. When DexScreener fails or rate-limits (HTTP 429,
- * common from shared Cloudflare IPs), prices come from Jupiter and pool
- * liquidity, volume, and 24h change from the last DexScreener row (at most
- * 30 minutes old); tokens without such a row are skipped, never invented.
+ * common from shared Cloudflare IPs), discovery uses Jupiter's trending list
+ * and token rows come from Jupiter's token data (price, liquidity, 24h volume
+ * and change). If that fails too, Jupiter prices are applied to the last
+ * DexScreener row (at most 30 minutes old). Nothing is invented.
  */
 export async function fetchMarket(keepMints, known, maxChecks = 20, cache = {}) {
   const providers = {};
@@ -169,8 +209,17 @@ export async function fetchMarket(keepMints, known, maxChecks = 20, cache = {}) 
       dexError = error;
     }
   }
+  if ((dexError || backingOff) && (!cache.discovered || now - cache.discovered.at >= DISCOVERY_MS)) {
+    try {
+      mints = await jupiterTrending();
+      cache.discovered = { at: now, mints, source: "jupiter" };
+    } catch {
+      // keep the last discovered list
+    }
+  }
   const wanted = [...new Set([...keepMints, ...mints])].filter((m) => m !== SOL_MINT).slice(0, 60);
   let tokens = [];
+  let jupiterRows = [];
   if (wanted.length && !backingOff && !isRateLimit(dexError)) {
     try {
       tokens = tokensFromPairs(await pairsFor(wanted), Date.now());
@@ -185,20 +234,29 @@ export async function fetchMarket(keepMints, known, maxChecks = 20, cache = {}) 
     for (const t of tokens) cache.rows[t.mint] = t;
     providers.dexscreener = "live";
   } else if (wanted.length) {
-    // Fallback: fresh Jupiter prices on the last known pool data.
-    const cached = wanted.map((m) => cache.rows[m]).filter((t) => t && now - t.observedAt <= CACHE_TTL_MS);
-    let prices = {};
+    const why = backingOff ? "rate-limited, waiting" : dexError ? dexError.message : "no data";
+    // Fallback 1: Jupiter's token data (price, liquidity, 24h volume and change).
     try {
-      prices = cached.length ? await jupiterPrices(cached.map((t) => t.mint)) : {};
+      jupiterRows = await jupiterTokens(wanted);
     } catch {
-      prices = {};
+      jupiterRows = [];
     }
     const at = Date.now();
-    tokens = cached.filter((t) => prices[t.mint]).map((t) => ({ ...t, priceUsd: prices[t.mint], observedAt: at, poolDataAt: t.observedAt }));
-    const why = backingOff ? "rate-limited, waiting" : dexError ? dexError.message : "no data";
-    providers.dexscreener = tokens.length
-      ? `live (Jupiter prices on cached pools; DexScreener ${why})`
-      : `unavailable: ${why}`;
+    tokens = jupiterRows.map((t) => tokenFromJupiter(t, at)).filter((t) => t.priceUsd != null && t.liquidityUsd != null);
+    if (tokens.length) {
+      providers.dexscreener = `live (Jupiter token data; DexScreener ${why})`;
+    } else {
+      // Fallback 2: fresh Jupiter prices on the last known pool data.
+      const cached = wanted.map((m) => cache.rows[m]).filter((t) => t && now - t.observedAt <= CACHE_TTL_MS);
+      let prices = {};
+      try {
+        prices = cached.length ? await jupiterPrices(cached.map((t) => t.mint)) : {};
+      } catch {
+        prices = {};
+      }
+      tokens = cached.filter((t) => prices[t.mint]).map((t) => ({ ...t, priceUsd: prices[t.mint], observedAt: Date.now(), poolDataAt: t.observedAt }));
+      providers.dexscreener = tokens.length ? `live (Jupiter prices on cached pools; DexScreener ${why})` : `unavailable: ${why}`;
+    }
   } else {
     providers.dexscreener = dexError ? `unavailable: ${dexError.message}` : backingOff ? "unavailable: rate-limited, waiting" : "live";
   }
@@ -211,8 +269,9 @@ export async function fetchMarket(keepMints, known, maxChecks = 20, cache = {}) 
   } catch (error) {
     providers.sol_price = `unavailable: ${error.message}`;
   }
-  let authorities = {};
+  let authorities = auditsFromJupiter(jupiterRows, now);
   const toCheck = tokens
+    .filter((t) => !authorities[t.mint])
     .filter((t) => (t.liquidityUsd ?? 0) >= 10000)
     .filter((t) => !known[t.mint] || now - (known[t.mint].checkedAt ?? 0) > AUTHORITY_TTL_MS)
     .sort((a, b) => (b.liquidityUsd ?? 0) - (a.liquidityUsd ?? 0))
@@ -220,13 +279,13 @@ export async function fetchMarket(keepMints, known, maxChecks = 20, cache = {}) 
     .map((t) => t.mint);
   if (toCheck.length) {
     try {
-      authorities = await audits(toCheck);
+      Object.assign(authorities, await audits(toCheck));
       providers.token_audit = "live (jupiter)";
     } catch (error) {
       providers.token_audit = `unavailable: ${error.message}`;
     }
   } else {
-    providers.token_audit = tokens.length ? "live (jupiter, cached)" : "unavailable: no tokens to check";
+    providers.token_audit = tokens.length ? "live (jupiter)" : "unavailable: no tokens to check";
   }
   return { tokens, solPrice: sol.price, authorities, providers };
 }

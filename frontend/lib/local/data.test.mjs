@@ -105,3 +105,42 @@ test("without cached pool data a rate-limited token is skipped, not invented", a
     globalThis.fetch = original;
   }
 });
+
+test("when DexScreener rate-limits, Jupiter token data and trending list take over", async () => {
+  const OTHER = "FixtureOther1111111111111111111111111111111";
+  const row = (id, price) => ({
+    id,
+    symbol: id.slice(7, 10),
+    usdPrice: price,
+    liquidity: 90000,
+    mcap: 1e6,
+    stats24h: { priceChange: 25, buyVolume: 60000, sellVolume: 40000 },
+    audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 18 },
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = fakeFetch(
+    [
+      ["https://api.dexscreener.com/", () => 429],
+      ["https://api.jup.ag/tokens/v2/toptrending", () => [row(OTHER, 2), { id: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", tags: [] }, { id: "FixtureStock111111111111111111111111111111", tags: ["xstocks"] }]],
+      ["https://api.jup.ag/tokens/v2/search", (u) => [row(MINT, 1.2), row(OTHER, 2)].filter((r) => u.includes(r.id))],
+      ["https://api.jup.ag/price/v3", () => ({})],
+    ],
+    [],
+  );
+  try {
+    const cache = {};
+    const market = await fetchMarket([MINT], {}, 20, cache);
+    assert.deepEqual(cache.discovered.mints, [OTHER]);
+    assert.deepEqual(market.tokens.map((t) => t.mint).sort(), [MINT, OTHER].sort());
+    const fix = market.tokens.find((t) => t.mint === MINT);
+    assert.deepEqual(
+      { price: fix.priceUsd, liquidity: fix.liquidityUsd, volume: fix.volume24h, change: fix.priceChange24h },
+      { price: 1.2, liquidity: 90000, volume: 100000, change: 25 },
+    );
+    assert.match(market.providers.dexscreener, /^live \(Jupiter token data; DexScreener HTTP 429\)/);
+    assert.equal(market.authorities[MINT].mintAuthorityActive, false);
+    assert.equal(market.authorities[MINT].holderTopPct, 0.18);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
