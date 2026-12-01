@@ -330,7 +330,7 @@ function Providers() {
             {browserMode
               ? "Browser mode: the Helius key is set above. "
               : cloudMode
-                ? "Cloud mode: the Helius key is the HELIUS_API_KEY GitHub secret, deployed as a Cloudflare secret. "
+                ? "Cloud mode: the Helius key is set above and stored on Cloudflare. "
                 : ""}
             API keys are set only in the server&apos;s .env file (HELIUS_API_KEY, BIRDEYE_API_KEY, X_BEARER_TOKEN, JUPITER_API_KEY). The dashboard never accepts or shows them.
           </p>
@@ -347,7 +347,15 @@ function HeliusKey() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
 
+  const { owner, requestSignIn } = useSession();
+
   useEffect(() => {
+    if (cloudMode) {
+      api<{ configured: boolean }>("/api/v1/settings/helius")
+        .then((body) => setSaved(body.configured))
+        .catch(() => setSaved(false));
+      return;
+    }
     void import("@/lib/local/wallets.js").then(({ readKey }) => setSaved(Boolean(readKey())));
   }, []);
 
@@ -362,6 +370,19 @@ function HeliusKey() {
     const value = key.trim();
     if (!value) return;
     setBusy(true);
+    if (cloudMode) {
+      try {
+        const body = await api<{ slot: number }>("/api/v1/settings/helius", { method: "PUT", body: JSON.stringify({ api_key: value }) });
+        setKey("");
+        setSaved(true);
+        setMessage({ tone: "info", text: `Connected to Helius (slot ${body.slot.toLocaleString("en-US")}). Key saved on Cloudflare.` });
+      } catch (error) {
+        setMessage({ tone: "error", text: error instanceof Error ? error.message : "Not saved" });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     try {
       const text = await test(value);
       const { writeKey } = await import("@/lib/local/wallets.js");
@@ -392,18 +413,42 @@ function HeliusKey() {
   }
 
   async function onRemove() {
+    if (cloudMode) {
+      try {
+        const body = await api<{ configured: boolean }>("/api/v1/settings/helius", { method: "DELETE" });
+        setSaved(body.configured);
+        setMessage({ tone: "info", text: "Key removed." });
+      } catch (error) {
+        setMessage({ tone: "error", text: error instanceof Error ? error.message : "Remove failed" });
+      }
+      return;
+    }
     const { writeKey } = await import("@/lib/local/wallets.js");
     writeKey("");
     setSaved(false);
     setMessage({ tone: "info", text: "Key removed from this browser." });
   }
 
+  if (cloudMode && !owner) {
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        <Status value={saved ? "configured" : "unavailable"} />
+        <span className="text-sm text-muted-foreground">Only the owner can set the Helius key.</span>
+        <Button type="button" size="sm" variant="outline" onClick={requestSignIn}>
+          Owner sign-in
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-3">
       <p className="text-sm text-muted-foreground">
-        Helius reads the transactions of the wallets in your watchlist. Get a free key at helius.dev (Dashboard, API Keys).
-        The key is stored only in this browser and sent only to Helius. It is not part of the account backup. Never paste a wallet
-        private key or seed phrase here.
+        Helius reads the transactions of the wallets in your watchlist. Get a free key at helius.dev (Dashboard, API Keys).{" "}
+        {cloudMode
+          ? "The key is tested, then stored on Cloudflare. It is never shown again, never sent to visitors, and not part of a backup."
+          : "The key is stored only in this browser and sent only to Helius. It is not part of the account backup."}{" "}
+        Never paste a wallet private key or seed phrase here.
       </p>
       <form onSubmit={onSave} className="flex flex-wrap items-end gap-2">
         <div className="flex min-w-64 flex-1 flex-col gap-1">
@@ -429,9 +474,11 @@ function HeliusKey() {
         <Status value={saved ? "configured" : "unavailable"} />
         {saved ? (
           <>
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void onTestSaved()}>
-              Test connection
-            </Button>
+            {cloudMode ? null : (
+              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void onTestSaved()}>
+                Test connection
+              </Button>
+            )}
             <Button type="button" size="sm" variant="outline" className="text-loss" onClick={() => void onRemove()}>
               Remove key
             </Button>
@@ -490,7 +537,7 @@ function CloudAccount() {
     <div className="flex flex-col gap-3">
       <p className="text-sm text-muted-foreground">
         One shared account runs on Cloudflare. To move the account from a browser, download its backup in browser mode and restore it here.
-        The Helius key is a Cloudflare secret and is never part of a backup.
+        The Helius key is stored separately and is never part of a backup.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={() => void exportAccount()}>
@@ -589,7 +636,7 @@ export default function SettingsPage() {
       <Section title="Risk parameters">
         <RiskForm />
       </Section>
-      {browserMode ? (
+      {browserMode || cloudMode ? (
         <div id="helius" className="scroll-mt-4">
           <Section title="Helius API key">
             <HeliusKey />

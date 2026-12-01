@@ -2,25 +2,20 @@
 
 Návod krok za krokem, jak ATLAS provozovat **zdarma** a mít ho jako web dostupný z prohlížeče i z mobilu (jako aplikaci na ploše). Technické detaily jsou v [`DEPLOYMENT.md`](DEPLOYMENT.md).
 
-## Doporučeno: sdílený dashboard na Cloudflare (zdarma, běží nonstop)
+## Hlavní verze: sdílený dashboard na Cloudflare (zdarma, běží nonstop)
 
-Bot běží na Cloudflare každou minutu, i když nemáš nic otevřené. Všichni vidí stejný účet. Měnit nastavení můžeš jen ty po přihlášení heslem. Pořád jen papírové obchody.
+**https://atlas-meme-ai.kubiqq.workers.dev**
 
-Co uděláš jednou (asi 10 minut, jde to i z mobilu):
+Bot běží na Cloudflare každou minutu, i když nemáš nic otevřené, a všichni vidí stejný účet. Měnit může jen vlastník: vpravo nahoře **Owner sign-in** a heslo. Pořád jen papírové obchody.
 
-1. Založ si účet na https://dash.cloudflare.com (plán Free). Otevři jednou **Workers & Pages**, aby se ti vytvořila adresa `*.workers.dev`.
-2. Zkopíruj **Account ID**: najdeš ho v Workers & Pages vpravo, nebo v URL dashboardu.
-3. Vytvoř API token: vpravo nahoře profil → **My Profile → API Tokens → Create Token → šablona „Edit Cloudflare Workers“** → Continue → Create. Token zkopíruj, ukáže se jen jednou.
-4. Na GitHubu otevři repo → **Settings → Secrets and variables → Actions → New repository secret** a přidej:
-   - `CLOUDFLARE_API_TOKEN`: token z bodu 3
-   - `CLOUDFLARE_ACCOUNT_ID`: ID z bodu 2
-   - `ATLAS_ADMIN_PASSWORD`: tvoje heslo do dashboardu, aspoň 12 znaků
-   - `HELIUS_API_KEY`: tvůj Helius klíč (nepovinné, zapne sledování walletek)
-5. Spusť nasazení: na GitHubu **Actions → cloud → Run workflow** (nebo stačí jakýkoli push). V souhrnu běhu najdeš adresu, třeba `https://atlas-meme-ai.<tvoje-jméno>.workers.dev`.
+- **Helius klíč:** po přihlášení Settings → Helius API key → Test and save. Klíč se uloží na Cloudflare, návštěvníci ho neuvidí a není v záloze.
+- **Walletky:** Settings → Wallet watchlist, veřejné adresy, každá na řádek.
+- **Přenos účtu z prohlížečové verze:** tam Settings → Browser account → Download backup, tady Settings → Cloud account → Restore backup.
+- **Nasazení nové verze** dělá Claude z cloudového prostředí `atlas-meme-ai`, kde je uložený Cloudflare token (`wrangler deploy`). Alternativně GitHub Action `cloud` (Actions → cloud → Run workflow), pokud v repu nastavíš secrets `CLOUDFLARE_API_TOKEN` a `CLOUDFLARE_ACCOUNT_ID`.
+- **Změna hesla:** nové heslo (aspoň 12 znaků) jako GitHub secret `ATLAS_ADMIN_PASSWORD` a spustit Action `cloud`, nebo požádat Clauda o nové nasazení s novým heslem.
+- **Token v bezpečí:** když token někde unikne, v Cloudflaru My Profile → API Tokens → u tokenu „Roll“ a nový ulož do prostředí (Claude ti otevře formulář).
 
-Na stránce pak klikni **Owner sign-in** a zadej heslo z bodu 4. Starý účet z prohlížeče přeneseš přes zálohu: v prohlížečové verzi Settings → Browser account → Download backup, pak v cloudu Settings → Cloud account → Restore backup.
-
-Klíče a hesla dávej jen do GitHub Secrets. Nikdy je neposílej do chatu ani je nevkládej do kódu.
+Klíče a hesla neposílej do chatu ani je nevkládej do kódu.
 
 ## Varianta bez účtů: dashboard jen v prohlížeči
 

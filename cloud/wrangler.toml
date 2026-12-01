@@ -1,23 +1,18 @@
 # ATLAS MEME AI on Cloudflare (free plan): one Worker serves the dashboard
-# (static export in ../frontend/out) and the /api/v1 routes. One Durable
+# (static export in ../frontend/out, embedded into the bundle by
+# scripts/embed-assets.mjs) and the /api/v1 routes. One Durable
 # Object holds the paper account and runs the engine every minute with an
 # alarm. Paper only: nothing here can sign or send a transaction.
 #
-# Secrets (set by .github/workflows/cloud.yml from GitHub secrets, never here):
+# Secrets (uploaded with `wrangler deploy --secrets-file`, never written here):
 #   ATLAS_ADMIN_PASSWORD  owner sign-in password (at least 12 characters)
-#   HELIUS_API_KEY        optional, enables watched-wallet tracking
+#   HELIUS_API_KEY        optional; the owner can also set the key in Settings
 
 name = "atlas-meme-ai"
 main = "src/worker.ts"
 compatibility_date = "2025-11-01"
 workers_dev = true
-
-[assets]
-directory = "../frontend/out"
-binding = "ASSETS"
-html_handling = "auto-trailing-slash"
-not_found_handling = "404-page"
-run_worker_first = ["/api/*", "/health"]
+preview_urls = false
 
 [[durable_objects.bindings]]
 name = "ENGINE"

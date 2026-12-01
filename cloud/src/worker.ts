@@ -9,6 +9,7 @@ import { DurableObject } from "cloudflare:workers";
 import { type ApiContext, LocalApiError, handleApi } from "../../frontend/lib/local/api-core";
 import { cycleOnce, pollWalletsSoon } from "../../frontend/lib/local/cycle";
 import { newState } from "../../frontend/lib/local/engine.js";
+import { testKey } from "../../frontend/lib/local/wallets.js";
 import {
   CSRF_COOKIE,
   SESSION_COOKIE,
@@ -20,10 +21,10 @@ import {
   signSession,
   verifySession,
 } from "./auth";
+import { serveAsset } from "./assets";
 
 export interface Env {
   ENGINE: DurableObjectNamespace<AtlasEngine>;
-  ASSETS: Fetcher;
   ATLAS_ADMIN_PASSWORD?: string;
   HELIUS_API_KEY?: string;
 }
@@ -38,6 +39,8 @@ const LOGIN_MAX_FAILURES = 5;
 const LOGIN_LOCK_MS = 15 * 60_000;
 const STATE_PREFIX = "s:";
 const OWNER_ONLY = "Sign in as the owner to change this.";
+/** Helius key set from Settings; outside the state prefix, so never exported. */
+const HELIUS_KEY = "secret:helius";
 
 const SECURITY_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -57,6 +60,13 @@ function json(body: unknown, status = 200, extra: Record<string, string | string
 export class AtlasEngine extends DurableObject<Env> {
   private state: Any | null = null;
   private busy = false;
+  private heliusKey: string | null | undefined;
+
+  private async helius(): Promise<string> {
+    if (this.env.HELIUS_API_KEY) return this.env.HELIUS_API_KEY;
+    if (this.heliusKey === undefined) this.heliusKey = (await this.ctx.storage.get<string>(HELIUS_KEY)) ?? null;
+    return this.heliusKey ?? "";
+  }
 
   private async load(): Promise<Any> {
     if (this.state) return this.state;
@@ -110,9 +120,9 @@ export class AtlasEngine extends DurableObject<Env> {
     s._runner ??= { lastRunAt: null, lastError: null };
     try {
       await cycleOnce(s, {
-        heliusKey: this.env.HELIUS_API_KEY ?? "",
+        heliusKey: await this.helius(),
         walletRequestBudget: WALLET_REQUEST_BUDGET,
-        missingKeyDetail: "set the HELIUS_API_KEY GitHub secret and redeploy",
+        missingKeyDetail: "add a Helius API key in Settings",
       });
       s._runner.lastError = null;
     } catch (error) {
@@ -124,7 +134,7 @@ export class AtlasEngine extends DurableObject<Env> {
     }
   }
 
-  private context(s: Any): ApiContext {
+  private context(s: Any, heliusConfigured: boolean): ApiContext {
     return {
       mode: "cloud",
       state: s,
@@ -132,7 +142,7 @@ export class AtlasEngine extends DurableObject<Env> {
       runNow: () => this.ensureAlarm(500),
       pollWalletsSoon: () => pollWalletsSoon(s),
       runnerStatus: () => ({ busy: this.busy, lastRunAt: s._runner?.lastRunAt ?? null, lastError: s._runner?.lastError ?? null }),
-      heliusConfigured: Boolean(this.env.HELIUS_API_KEY),
+      heliusConfigured,
       emit: () => undefined,
     };
   }
@@ -216,8 +226,39 @@ export class AtlasEngine extends DurableObject<Env> {
       return json({ ok: true, positions: backup.positions.length, trades: backup.trades.length });
     }
 
+    if (p === "/settings/helius") {
+      if (method === "GET") {
+        const source = this.env.HELIUS_API_KEY ? "secret" : (await this.helius()) ? "settings" : null;
+        return json({ configured: Boolean(source), source });
+      }
+      if (method === "PUT") {
+        const key = String(((await request.json().catch(() => ({}))) as Any)?.api_key ?? "").trim();
+        if (!/^[A-Za-z0-9-]{16,80}$/.test(key)) return json({ detail: "That does not look like a Helius API key." }, 422);
+        let slot: number;
+        try {
+          slot = await testKey(key);
+        } catch (error) {
+          return json({ detail: `Not saved: ${error instanceof Error ? error.message : "Helius test failed"}` }, 422);
+        }
+        await this.ctx.storage.put(HELIUS_KEY, key);
+        this.heliusKey = key;
+        pollWalletsSoon(s);
+        s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "settings", text: "Helius API key saved" });
+        await this.persist();
+        await this.ensureAlarm(500);
+        return json({ configured: true, source: "settings", slot });
+      }
+      if (method === "DELETE") {
+        await this.ctx.storage.delete(HELIUS_KEY);
+        this.heliusKey = null;
+        s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "settings", text: "Helius API key removed" });
+        await this.persist();
+        return json({ configured: Boolean(this.env.HELIUS_API_KEY), source: this.env.HELIUS_API_KEY ? "secret" : null });
+      }
+    }
+
     try {
-      const result = await handleApi(this.context(s), method, url.pathname + url.search, changing ? await request.json().catch(() => undefined) : undefined);
+      const result = await handleApi(this.context(s, Boolean(await this.helius())), method, url.pathname + url.search, changing ? await request.json().catch(() => undefined) : undefined);
       if (changing) await this.persist();
       return json(result);
     } catch (error) {
@@ -239,7 +280,7 @@ export default {
       if (origin && origin !== url.origin && request.method !== "GET") return json({ detail: "Cross-origin request refused." }, 403);
       return engine(env).fetch(request);
     }
-    return env.ASSETS.fetch(request);
+    return serveAsset(request);
   },
 
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {

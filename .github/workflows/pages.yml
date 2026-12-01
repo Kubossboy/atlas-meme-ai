@@ -34,6 +34,7 @@ jobs:
         env:
           NEXT_PUBLIC_ATLAS_MODE: browser
           NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
+          NEXT_PUBLIC_CLOUD_URL: https://atlas-meme-ai.kubiqq.workers.dev
         run: |
           npm ci
           npx next build

@@ -140,7 +140,7 @@ const PROVIDERS: { id: string; kind: string; key: string }[] = [
 
 function providerRows(ctx: ApiContext) {
   const s = ctx.state;
-  const noKey = ctx.mode === "cloud" ? "set the HELIUS_API_KEY GitHub secret and redeploy" : "add your Helius API key in Settings";
+  const noKey = "add your Helius API key in Settings";
   const rows = PROVIDERS.map((p) => {
     const raw: string | undefined = s.providers?.[p.key]?.status;
     const live = typeof raw === "string" && raw.startsWith("live");
@@ -604,7 +604,7 @@ export async function handleApi(ctx: ApiContext, method: string, path: string, b
         error: cursors[address]?.error ?? null,
       };
     });
-    const detail = readKey() ? "no wallet in the watchlist" : ctx.mode === "cloud" ? "set the HELIUS_API_KEY secret and add wallets in Settings" : "add your Helius API key and wallets in Settings";
+    const detail = readKey() ? "no wallet in the watchlist" : "add your Helius API key and wallets in Settings";
     return { ...page(rows, url, "watched wallets", detail), transactions: events.length };
   }
   if (p === "/wallets/activity") {

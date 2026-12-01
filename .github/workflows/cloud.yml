@@ -7,9 +7,10 @@ name: cloud
 # Repository secrets (Settings -> Secrets and variables -> Actions):
 #   CLOUDFLARE_API_TOKEN   token from the "Edit Cloudflare Workers" template
 #   CLOUDFLARE_ACCOUNT_ID  Cloudflare account ID
-#   ATLAS_ADMIN_PASSWORD   owner sign-in password, at least 12 characters
-#   HELIUS_API_KEY         optional, enables watched-wallet tracking
-# Without the Cloudflare secrets the job only builds and tests.
+#   ATLAS_ADMIN_PASSWORD   optional; owner sign-in password, at least 12 characters
+#   HELIUS_API_KEY         optional; the owner can also set it in Settings
+# Without the Cloudflare secrets the job only builds and tests. Secrets left
+# unset keep the values already stored on Cloudflare.
 
 on:
   push:
@@ -49,10 +50,11 @@ jobs:
         run: |
           npm ci
           npx next build
-      - name: Typecheck the Worker
+      - name: Embed the dashboard and typecheck the Worker
         working-directory: cloud
         run: |
           npm ci
+          node scripts/embed-assets.mjs
           npx tsc --noEmit
       - name: Explain missing secrets
         if: env.HAS_CLOUDFLARE != 'true'
@@ -67,8 +69,8 @@ jobs:
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
         run: |
           set -euo pipefail
-          if [ "${#ATLAS_ADMIN_PASSWORD}" -lt 12 ]; then
-            echo "::error::ATLAS_ADMIN_PASSWORD must be set and at least 12 characters long."
+          if [ -n "$ATLAS_ADMIN_PASSWORD" ] && [ "${#ATLAS_ADMIN_PASSWORD}" -lt 12 ]; then
+            echo "::error::ATLAS_ADMIN_PASSWORD must be at least 12 characters long."
             exit 1
           fi
           umask 077

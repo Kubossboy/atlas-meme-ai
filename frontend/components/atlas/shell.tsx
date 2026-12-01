@@ -437,6 +437,16 @@ export function Shell({ children }: { children: ReactNode }) {
             <p className="border-b border-border bg-surface-2 px-4 py-2 text-xs text-muted-foreground lg:px-8">
               Browser mode: the paper bot runs every minute while this page is open, and the account is stored in this
               browser only. Back it up in Settings. Paper only; nothing is ever signed or sent.
+              {process.env.NEXT_PUBLIC_CLOUD_URL ? (
+                <>
+                  {" "}
+                  The shared version that runs nonstop is at{" "}
+                  <a href={process.env.NEXT_PUBLIC_CLOUD_URL} className="font-medium text-foreground underline underline-offset-2">
+                    {process.env.NEXT_PUBLIC_CLOUD_URL.replace(/^https:\/\//, "")}
+                  </a>
+                  .
+                </>
+              ) : null}
             </p>
           ) : null}
           {cloudMode ? (
