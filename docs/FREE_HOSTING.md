@@ -2,7 +2,13 @@
 
 Návod krok za krokem, jak ATLAS provozovat **zdarma** a mít ho jako web dostupný z prohlížeče i z mobilu (jako aplikaci na ploše). Technické detaily jsou v [`DEPLOYMENT.md`](DEPLOYMENT.md).
 
-## Jak to celé funguje
+## Nejrychlejší cesta: ATLAS Lite (nic se neinstaluje)
+
+Otevři **https://kubossboy.github.io/atlas-meme-ai/** na mobilu nebo PC. Bot začne obchodovat na papíře sám. Na mobilu ho přidáš na plochu přes „Přidat na plochu“.
+
+Lite obchoduje jen když je stránka otevřená a účet má každé zařízení svůj. Pokud chceš bota, který běží nonstop i se zavřeným mobilem, pokračuj níž s plnou verzí.
+
+## Jak to celé funguje (plná verze)
 
 ```
 telefon / počítač ──HTTPS──> Cloudflare (zdarma) ──tunel──> tvůj server nebo PC

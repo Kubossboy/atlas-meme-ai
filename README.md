@@ -6,6 +6,15 @@ The product spec is [`docs/MASTER_SPEC.md`](docs/MASTER_SPEC.md). What is alread
 
 **Status: all seven phases complete. Paper trading only; there is no live trading path.**
 
+## ATLAS Lite (no server)
+
+**https://kubossboy.github.io/atlas-meme-ai/** runs a smaller paper bot entirely in the browser: open it, press start, install it on the phone home screen. Code in [`lite/`](lite/), published to the `gh-pages` branch by `.github/workflows/lite-pages.yml`.
+
+- Same simulator, risk limits, and exits as the full app (ported to `lite/engine.js`, tested in `lite/engine.test.mjs`).
+- Data: DexScreener (prices, liquidity, volume) and Jupiter (SOL price and token audit: mint and freeze authority, top-holder share), both straight from the browser.
+- Factors: momentum, safety, market regime, and trading activity (volume relative to pool depth) instead of the full app's wallet and X factors. The BUY rule is the same (score 70, confidence 0.6, safety 55, tradeable market, no 100% 24h run-up).
+- **Limits:** it trades only while the page is open, and the account lives in that browser's storage (each device has its own; export and import are in Settings). The full app below runs 24/7.
+
 ## Quick start
 
 Requirements: Docker with Compose, and a free outbound network path for the API container.

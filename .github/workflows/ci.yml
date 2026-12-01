@@ -74,6 +74,8 @@ jobs:
       - name: Lint
         working-directory: frontend
         run: npm run lint
+      - name: ATLAS Lite engine tests
+        run: node --test lite/engine.test.mjs
       - name: Build
         working-directory: frontend
         run: npm run build
