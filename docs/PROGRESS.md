@@ -179,6 +179,18 @@ Never tuned: risk per trade, exposure, daily loss limit, minimum liquidity, safe
 
 Verified on 2026-12-01: 34 browser tests pass (12 for learning: bounds, one-step promotion, no promotion without 30 trades, suggested-only mode, revert, factor learning from losses, mutation replacement, shadows trading without touching the live book). Locally on `wrangler dev` and then live on Cloudflare: six shadow books opened paper positions on the first passes, and "Review now" recorded "no promotion" with its reasons. Results are simulated, in-sample paper results; the loop can still learn noise, which is why it moves slowly and can be reverted.
 
+## Instant wallet alerts (Helius webhook, cloud mode)
+
+Polling every watched wallet every 3 minutes meant the bot saw a smart-wallet buy up to 3 minutes late. In cloud mode the owner can turn on Settings, "Instant wallet alerts": the Worker creates one Helius "raw" webhook for the watchlist (`cloud/src/helius-webhook.ts`; `api-mainnet.helius-rpc.com/v0/webhooks`, falling back to `api.helius.xyz`) that posts each transaction of a watched wallet to `POST /api/v1/hooks/helius`.
+
+- The webhook's auth header is a random secret kept in Durable Object storage (`secret:webhook`, outside the exported state) and compared in constant time; any other caller gets 401. No cookie or CSRF token is involved.
+- `ingestWebhook` in `wallets.js` reads each delivered transaction with the same buy and sell rules as polling, de-duplicates by signature and mint, and writes only the `walletTracking` value to storage. A new buy pulls the next engine pass forward (at least 15 seconds after the last one), so the token is priced and scored within seconds.
+- While deliveries arrive (one in the last 2 hours), polling slows to every 15 minutes as a backstop and skips transactions the webhook already delivered.
+- Changing the watchlist updates the webhook's addresses. Removing or replacing the Helius key deletes or re-creates it. Each delivered transaction uses 1 Helius credit.
+- API: `GET /api/v1/settings/helius` shows the webhook status; `PUT` and `DELETE /api/v1/settings/helius/webhook` (owner only) turn it on and off.
+
+Verified on 2026-12-02: 41 browser tests pass (two new webhook tests). Live: turning it on created the Helius webhook; the first delivery arrived within a minute, 14 deliveries and 4 recorded buys in the first two minutes; a wrong auth header got 401.
+
 ## Known limitations
 
 - Token discovery is DexScreener's latest profile list, not a full scan of every launchpad.

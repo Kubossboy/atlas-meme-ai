@@ -9,7 +9,7 @@ import { DurableObject } from "cloudflare:workers";
 import { type ApiContext, LocalApiError, handleApi } from "../../frontend/lib/local/api-core";
 import { cycleOnce, pollWalletsSoon } from "../../frontend/lib/local/cycle";
 import { newState } from "../../frontend/lib/local/engine.js";
-import { testKey } from "../../frontend/lib/local/wallets.js";
+import { ingestWebhook, testKey } from "../../frontend/lib/local/wallets.js";
 import {
   CSRF_COOKIE,
   SESSION_COOKIE,
@@ -22,6 +22,7 @@ import {
   verifySession,
 } from "./auth";
 import { serveAsset } from "./assets";
+import { type WebhookRecord, createWebhook, deleteWebhook, updateWebhook } from "./helius-webhook";
 
 export interface Env {
   ENGINE: DurableObjectNamespace<AtlasEngine>;
@@ -41,6 +42,11 @@ const STATE_PREFIX = "s:";
 const OWNER_ONLY = "Sign in as the owner to change this.";
 /** Helius key set from Settings; outside the state prefix, so never exported. */
 const HELIUS_KEY = "secret:helius";
+/** Helius webhook ID and its auth secret; outside the state prefix, so never exported. */
+const WEBHOOK_KEY = "secret:webhook";
+/** A watched-wallet buy pulls the next pass forward, but never closer than this to the last one. */
+const HOOK_MIN_GAP_MS = 15_000;
+const HOOK_MAX_BYTES = 4_000_000;
 
 const SECURITY_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -147,6 +153,88 @@ export class AtlasEngine extends DurableObject<Env> {
     };
   }
 
+  private async webhookRecord(): Promise<WebhookRecord | null> {
+    return (await this.ctx.storage.get<WebhookRecord>(WEBHOOK_KEY)) ?? null;
+  }
+
+  private webhookStatus(s: Any) {
+    const hook = s.walletTracking?.webhook ?? {};
+    return {
+      active: Boolean(hook.active),
+      enabled_at: hook.enabledAt ?? null,
+      last_delivery_at: hook.lastDeliveryAt ?? null,
+      deliveries: hook.deliveries ?? 0,
+      transactions: hook.transactions ?? 0,
+      events: hook.events ?? 0,
+      last_error: hook.lastError ?? null,
+    };
+  }
+
+  /** One Helius delivery: record the wallet trades and, after a buy, run the next pass soon. */
+  private async receiveWebhook(request: Request): Promise<Response> {
+    const record = await this.webhookRecord();
+    if (!record || !(await passwordMatches(record.auth, request.headers.get("authorization") ?? ""))) {
+      return json({ detail: "Unknown webhook." }, 401);
+    }
+    if (Number(request.headers.get("content-length") ?? 0) > HOOK_MAX_BYTES) return json({ detail: "Too large." }, 413);
+    const payload = await request.json().catch(() => null);
+    if (!payload) return json({ detail: "Expected JSON." }, 400);
+    const s = await this.load();
+    const tracking = (s.walletTracking ??= {});
+    const result = ingestWebhook(tracking, payload, s.watchlist ?? [], Date.now());
+    // Only the wallet data changed; writing one value keeps storage writes low.
+    await this.ctx.storage.put(STATE_PREFIX + "walletTracking", tracking);
+    if (result.buys > 0) {
+      const target = Math.max(Date.now() + 2000, (s._runner?.lastRunAt ?? 0) + HOOK_MIN_GAP_MS);
+      const current = await this.ctx.storage.getAlarm();
+      if (current === null || current > target) await this.ctx.storage.setAlarm(target);
+    }
+    return json({ ok: true, ...result });
+  }
+
+  /** Points the webhook at the current watchlist; errors are recorded, not thrown. */
+  private async syncWebhook(s: Any): Promise<void> {
+    const record = await this.webhookRecord();
+    const key = await this.helius();
+    if (!record || !key) return;
+    const hook = (s.walletTracking ??= {}).webhook ?? {};
+    try {
+      await updateWebhook(key, record, s.watchlist ?? []);
+      hook.lastError = null;
+    } catch (error) {
+      hook.lastError = error instanceof Error ? error.message : "webhook update failed";
+    }
+  }
+
+  private async enableWebhook(s: Any, origin: string): Promise<void> {
+    const key = await this.helius();
+    if (!key) throw new LocalApiError(422, "Save a Helius API key first.");
+    if (!(s.watchlist ?? []).length) throw new LocalApiError(422, "Add wallets to the watchlist first.");
+    const old = await this.webhookRecord();
+    if (old) await deleteWebhook(key, old).catch(() => undefined);
+    let record: WebhookRecord;
+    try {
+      record = await createWebhook(key, `${origin}/api/v1/hooks/helius`, `Bearer ${randomToken()}`, s.watchlist);
+    } catch (error) {
+      throw new LocalApiError(502, `Helius webhook not created: ${error instanceof Error ? error.message : "unknown error"}`);
+    }
+    await this.ctx.storage.put(WEBHOOK_KEY, record);
+    const tracking = (s.walletTracking ??= {});
+    tracking.webhook = { active: true, enabledAt: Date.now(), deliveries: 0, transactions: 0, events: 0, lastDeliveryAt: null, lastError: null };
+    s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "settings", text: `instant wallet alerts on (Helius webhook, ${s.watchlist.length} wallets)` });
+  }
+
+  private async disableWebhook(s: Any, key: string): Promise<void> {
+    const record = await this.webhookRecord();
+    if (record && key) await deleteWebhook(key, record).catch(() => undefined);
+    await this.ctx.storage.delete(WEBHOOK_KEY);
+    const tracking = (s.walletTracking ??= {});
+    if (tracking.webhook?.active) {
+      tracking.webhook = { ...tracking.webhook, active: false };
+      s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "settings", text: "instant wallet alerts off" });
+    }
+  }
+
   private async loginAllowed(now: number): Promise<{ ok: boolean; record: { failures: number; lockedUntil: number } }> {
     const record = (await this.ctx.storage.get<{ failures: number; lockedUntil: number }>("auth:login")) ?? { failures: 0, lockedUntil: 0 };
     return { ok: record.lockedUntil <= now, record };
@@ -164,6 +252,8 @@ export class AtlasEngine extends DurableObject<Env> {
 
     const method = request.method.toUpperCase();
     const p = url.pathname.replace(/^\/api\/v1/, "");
+    // Helius posts here with the secret auth header; no cookie or CSRF token.
+    if (p === "/hooks/helius" && method === "POST") return this.receiveWebhook(request);
     const password = this.env.ATLAS_ADMIN_PASSWORD;
     const owner = await verifySession(password, readCookie(request, SESSION_COOKIE));
     const csrfCookie = readCookie(request, CSRF_COOKIE);
@@ -220,6 +310,7 @@ export class AtlasEngine extends DurableObject<Env> {
       backup.log = [{ id: backup.nextId ?? 1, at: Date.now(), kind: "settings", text: "account restored from a backup" }, ...(backup.log ?? [])];
       backup.nextId = (backup.nextId ?? 1) + 1;
       backup._runner = s._runner;
+      if (backup.walletTracking) backup.walletTracking.webhook = s.walletTracking?.webhook;
       this.state = backup;
       await this.persist();
       await this.ensureAlarm(500);
@@ -229,7 +320,7 @@ export class AtlasEngine extends DurableObject<Env> {
     if (p === "/settings/helius") {
       if (method === "GET") {
         const source = this.env.HELIUS_API_KEY ? "secret" : (await this.helius()) ? "settings" : null;
-        return json({ configured: Boolean(source), source });
+        return json({ configured: Boolean(source), source, webhook: this.webhookStatus(s) });
       }
       if (method === "PUT") {
         const key = String(((await request.json().catch(() => ({}))) as Any)?.api_key ?? "").trim();
@@ -240,8 +331,11 @@ export class AtlasEngine extends DurableObject<Env> {
         } catch (error) {
           return json({ detail: `Not saved: ${error instanceof Error ? error.message : "Helius test failed"}` }, 422);
         }
+        const hadWebhook = Boolean(await this.webhookRecord());
+        if (hadWebhook) await this.disableWebhook(s, await this.helius());
         await this.ctx.storage.put(HELIUS_KEY, key);
         this.heliusKey = key;
+        if (hadWebhook) await this.enableWebhook(s, url.origin).catch(() => undefined);
         pollWalletsSoon(s);
         s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "settings", text: "Helius API key saved" });
         await this.persist();
@@ -249,6 +343,7 @@ export class AtlasEngine extends DurableObject<Env> {
         return json({ configured: true, source: "settings", slot });
       }
       if (method === "DELETE") {
+        await this.disableWebhook(s, await this.helius());
         await this.ctx.storage.delete(HELIUS_KEY);
         this.heliusKey = null;
         s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "settings", text: "Helius API key removed" });
@@ -257,8 +352,22 @@ export class AtlasEngine extends DurableObject<Env> {
       }
     }
 
+    if (p === "/settings/helius/webhook") {
+      try {
+        if (method === "PUT") await this.enableWebhook(s, url.origin);
+        else if (method === "DELETE") await this.disableWebhook(s, await this.helius());
+        else if (method !== "GET") return json({ detail: "Method not allowed." }, 405);
+      } catch (error) {
+        if (error instanceof LocalApiError) return json({ detail: error.message }, error.status);
+        throw error;
+      }
+      if (changing) await this.persist();
+      return json(this.webhookStatus(s));
+    }
+
     try {
       const result = await handleApi(this.context(s, Boolean(await this.helius())), method, url.pathname + url.search, changing ? await request.json().catch(() => undefined) : undefined);
+      if (changing && p === "/settings/watchlist") await this.syncWebhook(s);
       if (changing) await this.persist();
       return json(result);
     } catch (error) {

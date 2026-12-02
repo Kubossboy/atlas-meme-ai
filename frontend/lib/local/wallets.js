@@ -20,6 +20,11 @@ export const QUOTE_MINTS = new Set([
 ]);
 
 export const POLL_MS = 3 * 60_000; // per wallet; keeps a 25-wallet list well inside the free plan
+/** With a working Helius webhook, polling is only a backstop for missed deliveries. */
+export const BACKUP_POLL_MS = 15 * 60_000;
+/** A webhook counts as working while a delivery arrived within this long. */
+export const WEBHOOK_HEALTHY_MS = 2 * 3600_000;
+const MAX_HOOK_SIGNATURES = 1000;
 export const SIGNATURES_PER_POLL = 10;
 export const BOOTSTRAP_WINDOW_MS = 24 * 3600_000;
 export const SMART_WINDOW_MS = 6 * 3600_000;
@@ -129,10 +134,10 @@ export function eventsFromTransaction(tx, wallet, signature) {
 }
 
 /** Wallets due for a poll, oldest first, at most `limit`. */
-export function dueWallets(tracking, wallets, now, limit = 8) {
+export function dueWallets(tracking, wallets, now, limit = 8, pollMs = POLL_MS) {
   return wallets
     .map((address) => ({ address, polledAt: tracking.cursors?.[address]?.polledAt ?? 0 }))
-    .filter((w) => now - w.polledAt >= POLL_MS)
+    .filter((w) => now - w.polledAt >= pollMs)
     .sort((a, b) => a.polledAt - b.polledAt)
     .slice(0, limit)
     .map((w) => w.address);
@@ -155,10 +160,12 @@ export async function pollWallets(key, tracking, wallets, now = Date.now(), opti
   }
   let budget = options.maxRequests ?? Infinity;
   const seen = new Set(tracking.events.map((e) => `${e.signature}:${e.mint}`));
+  // Transactions the webhook already delivered are not fetched again.
+  const delivered = new Set(tracking.hookSignatures ?? []);
   let added = 0;
   let polled = 0;
   let failure = null;
-  for (const wallet of dueWallets(tracking, wallets, now)) {
+  for (const wallet of dueWallets(tracking, wallets, now, 8, options.pollMs ?? POLL_MS)) {
     if (budget < 2) break;
     const cursor = tracking.cursors[wallet] ?? {};
     let lastDone = cursor.lastSignature ?? null;
@@ -171,7 +178,7 @@ export async function pollWallets(key, tracking, wallets, now = Date.now(), opti
       const ordered = [...signatures].reverse();
       let complete = true;
       for (const sig of ordered) {
-        const wanted = !sig.err && (cursor.lastSignature || (sig.blockTime ?? 0) * 1000 >= now - BOOTSTRAP_WINDOW_MS);
+        const wanted = !sig.err && !delivered.has(sig.signature) && (cursor.lastSignature || (sig.blockTime ?? 0) * 1000 >= now - BOOTSTRAP_WINDOW_MS);
         if (wanted) {
           if (budget < 1) {
             complete = false;
@@ -213,6 +220,63 @@ export async function pollWallets(key, tracking, wallets, now = Date.now(), opti
   tracking.status = failure ? `unavailable: ${failure}` : `live (${wallets.length} wallets)`;
   tracking.checkedAt = now;
   return { polled, added };
+}
+
+/** True while Helius webhook deliveries arrive (polling then slows to a backstop). */
+export function webhookHealthy(tracking, now = Date.now()) {
+  const hook = tracking?.webhook;
+  return Boolean(hook?.active && hook.lastDeliveryAt && now - hook.lastDeliveryAt < WEBHOOK_HEALTHY_MS);
+}
+
+function signatureOf(tx) {
+  return tx?.signature ?? tx?.transaction?.signatures?.[0] ?? null;
+}
+
+/**
+ * Records one Helius "raw" webhook delivery: an array of transactions in the
+ * getTransaction shape. Each watched wallet that appears in a transaction is
+ * read with the same rules as polling. Returns { added, buys, transactions }.
+ */
+export function ingestWebhook(tracking, payload, wallets, now = Date.now()) {
+  tracking.events ??= [];
+  const txs = (Array.isArray(payload) ? payload : [payload]).filter((tx) => tx && typeof tx === "object");
+  const watched = new Set(wallets);
+  const seen = new Set(tracking.events.map((e) => `${e.signature}:${e.mint}`));
+  const signatures = new Set(tracking.hookSignatures ?? []);
+  let added = 0;
+  let buys = 0;
+  for (const tx of txs) {
+    const signature = signatureOf(tx);
+    if (!signature) continue;
+    signatures.add(signature);
+    const involved = new Set();
+    for (const key of tx.transaction?.message?.accountKeys ?? []) {
+      const address = typeof key === "string" ? key : key?.pubkey;
+      if (watched.has(address)) involved.add(address);
+    }
+    for (const row of [...(tx.meta?.preTokenBalances ?? []), ...(tx.meta?.postTokenBalances ?? [])]) {
+      if (watched.has(row?.owner)) involved.add(row.owner);
+    }
+    for (const wallet of involved) {
+      for (const event of eventsFromTransaction(tx, wallet, signature)) {
+        const id = `${event.signature}:${event.mint}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        tracking.events.push({ ...event, at: event.at ?? now, via: "webhook" });
+        added += 1;
+        if (event.side === "buy") buys += 1;
+      }
+    }
+  }
+  tracking.hookSignatures = [...signatures].slice(-MAX_HOOK_SIGNATURES);
+  tracking.events.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  if (tracking.events.length > MAX_EVENTS) tracking.events.length = MAX_EVENTS;
+  const hook = (tracking.webhook ??= {});
+  hook.lastDeliveryAt = now;
+  hook.deliveries = (hook.deliveries ?? 0) + 1;
+  hook.transactions = (hook.transactions ?? 0) + txs.length;
+  hook.events = (hook.events ?? 0) + added;
+  return { added, buys, transactions: txs.length };
 }
 
 /**

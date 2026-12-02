@@ -5,7 +5,7 @@
 import { fetchMarket } from "./data.js";
 import { runCycle } from "./engine.js";
 import { learningStep } from "./learning.js";
-import { pollWallets, smartMoney } from "./wallets.js";
+import { BACKUP_POLL_MS, POLL_MS, pollWallets, smartMoney, webhookHealthy } from "./wallets.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
@@ -23,10 +23,13 @@ export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
   const tracking = (s.walletTracking ??= {});
   const watchlist: string[] = s.watchlist ?? [];
   let walletError: string | null = null;
+  // With a working webhook, wallet buys arrive within seconds; polling is a slow backstop.
+  const instant = webhookHealthy(tracking, Date.now());
   try {
     await pollWallets(options.heliusKey, tracking, watchlist, Date.now(), {
       maxRequests: options.walletRequestBudget,
       missingKeyDetail: options.missingKeyDetail,
+      pollMs: instant ? BACKUP_POLL_MS : POLL_MS,
     });
   } catch (error) {
     walletError = error instanceof Error ? error.message : "wallet poll failed";
@@ -43,7 +46,14 @@ export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
   s.providers = Object.fromEntries(
     Object.entries(market.providers as unknown as Record<string, string>).map(([id, value]) => [id, { status: value, checkedAt }]),
   );
-  s.providers.helius = { status: walletError ? `unavailable: ${walletError}` : (tracking.status ?? "not checked yet"), checkedAt };
+  const walletStatus = walletError ? `unavailable: ${walletError}` : (tracking.status ?? "not checked yet");
+  const hook = tracking.webhook;
+  const hookNote = hook?.active
+    ? instant
+      ? `; instant via webhook, last delivery ${Math.round((checkedAt - hook.lastDeliveryAt) / 1000)} s ago`
+      : "; webhook on, no delivery yet (polling every 3 min)"
+    : "";
+  s.providers.helius = { status: walletStatus + (walletStatus.startsWith("live") ? hookNote : ""), checkedAt };
   const snapshot = { ...market, smartMoney: smart };
   runCycle(s, snapshot, Date.now());
   // Shadow strategies trade the same snapshot; once a day the best one may tune the live strategy.

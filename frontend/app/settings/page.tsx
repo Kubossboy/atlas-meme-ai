@@ -490,6 +490,82 @@ function HeliusKey() {
   );
 }
 
+type WebhookStatus = {
+  active: boolean;
+  enabled_at: string | number | null;
+  last_delivery_at: number | null;
+  deliveries: number;
+  transactions: number;
+  events: number;
+  last_error: string | null;
+};
+
+function InstantWallets() {
+  const { owner, requestSignIn } = useSession();
+  const [hook, setHook] = useState<WebhookStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    const load = () =>
+      api<{ webhook?: WebhookStatus }>("/api/v1/settings/helius")
+        .then((body) => setHook(body.webhook ?? null))
+        .catch(() => undefined);
+    void load();
+    const timer = window.setInterval(load, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  async function change(method: "PUT" | "DELETE") {
+    setBusy(true);
+    try {
+      const body = await api<WebhookStatus>("/api/v1/settings/helius/webhook", { method, body: "{}" });
+      setHook(body);
+      setMessage({
+        tone: "info",
+        text: method === "PUT" ? "Instant alerts are on. Helius now sends each watched-wallet transaction to this server within seconds." : "Instant alerts are off. Wallets are polled every 3 minutes.",
+      });
+    } catch (error) {
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : "Change failed" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const last = hook?.last_delivery_at ? new Date(hook.last_delivery_at).toLocaleTimeString() : "none yet";
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">
+        With a Helius webhook, a watched wallet&apos;s buy reaches the engine within seconds and the next pass runs right away, instead of waiting for the
+        3-minute poll. Polling stays on every 15 minutes as a backstop. Each delivered transaction uses 1 Helius credit.
+      </p>
+      <div className="flex flex-wrap items-center gap-3">
+        <Status value={hook?.active ? "live" : "unavailable"} />
+        {hook?.active ? (
+          <span className="text-sm text-muted-foreground">
+            Last delivery: {last} · {hook.transactions} transactions · {hook.events} trades
+          </span>
+        ) : null}
+        {!owner ? (
+          <Button type="button" size="sm" variant="outline" onClick={requestSignIn}>
+            Owner sign-in
+          </Button>
+        ) : hook?.active ? (
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void change("DELETE")}>
+            Turn off
+          </Button>
+        ) : (
+          <Button type="button" size="sm" disabled={busy} onClick={() => void change("PUT")}>
+            {busy ? "Setting up" : "Turn on instant alerts"}
+          </Button>
+        )}
+      </div>
+      {hook?.last_error ? <Notice tone="error">{hook.last_error}</Notice> : null}
+      {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+    </div>
+  );
+}
+
 function CloudAccount() {
   const { owner, requestSignIn } = useSession();
   const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
@@ -642,6 +718,11 @@ export default function SettingsPage() {
             <HeliusKey />
           </Section>
         </div>
+      ) : null}
+      {cloudMode ? (
+        <Section title="Instant wallet alerts">
+          <InstantWallets />
+        </Section>
       ) : null}
       <div id="watchlist" className="scroll-mt-4">
         <Section

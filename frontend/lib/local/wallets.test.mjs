@@ -188,3 +188,48 @@ test("an unreadable transaction is skipped, not retried forever", async () => {
     globalThis.fetch = original;
   }
 });
+
+test("a raw Helius webhook delivery records watched-wallet buys once", async () => {
+  const { ingestWebhook, webhookHealthy } = await import("./wallets.js");
+  const now = 1_700_000_100_000;
+  const raw = tx({ post: [bal(WALLET, MINT, 77)] });
+  raw.transaction.message.accountKeys = [WALLET, OTHER]; // raw payloads list keys as strings
+  raw.transaction.signatures = ["hookSig"];
+  const tracking = { webhook: { active: true } };
+  assert.equal(webhookHealthy(tracking, now), false);
+  const first = ingestWebhook(tracking, [raw], [WALLET], now);
+  assert.deepEqual(first, { added: 1, buys: 1, transactions: 1 });
+  assert.equal(tracking.events[0].via, "webhook");
+  assert.equal(tracking.events[0].side, "buy");
+  assert.ok(webhookHealthy(tracking, now + 60_000));
+  // a repeated delivery and an unwatched wallet add nothing
+  assert.equal(ingestWebhook(tracking, [raw], [WALLET], now).added, 0);
+  assert.equal(ingestWebhook({}, [raw], [OTHER], now).added, 0);
+  assert.deepEqual(tracking.hookSignatures, ["hookSig"]);
+});
+
+test("polling skips transactions the webhook already delivered and slows down", async () => {
+  const { ingestWebhook, BACKUP_POLL_MS } = await import("./wallets.js");
+  const now = 1_700_000_100_000;
+  const tracking = { cursors: { [WALLET]: { lastSignature: "old", polledAt: now - POLL_MS } } };
+  const raw = tx({ post: [bal(WALLET, MINT, 1)] });
+  raw.transaction.signatures = ["hookSig"];
+  ingestWebhook(tracking, [raw], [WALLET], now);
+  assert.deepEqual(dueWallets(tracking, [WALLET], now, 8, BACKUP_POLL_MS), []);
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body.method);
+    const result = body.method === "getSignaturesForAddress" ? [{ signature: "hookSig", blockTime: 1_700_000_000, err: null }] : null;
+    return { ok: true, status: 200, json: async () => ({ result }) };
+  };
+  try {
+    await pollWallets("key", tracking, [WALLET], now);
+    assert.deepEqual(calls, ["getSignaturesForAddress"]);
+    assert.equal(tracking.events.length, 1);
+    assert.equal(tracking.cursors[WALLET].lastSignature, "hookSig");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
