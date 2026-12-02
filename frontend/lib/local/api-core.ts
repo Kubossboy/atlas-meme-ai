@@ -58,6 +58,8 @@ const SETTINGS: Record<string, string> = {
   max_risk_per_trade_pct: "maxRiskPerTradePct",
   max_portfolio_exposure_pct: "maxPortfolioExposurePct",
   max_open_positions: "maxOpenPositions",
+  max_entries_per_cycle: "maxEntriesPerCycle",
+  min_minutes_between_entries: "minMinutesBetweenEntries",
   max_position_pct: "maxPositionPct",
   daily_loss_limit_pct: "dailyLossLimitPct",
   min_order_usd: "minOrderUsd",
@@ -77,7 +79,7 @@ const SETTINGS: Record<string, string> = {
   network_fee_usd: "networkFeeUsd",
   priority_fee_usd: "priorityFeeUsd",
 };
-const INT_SETTINGS = new Set(["max_open_positions", "max_holding_hours", "max_quote_age_seconds", "latency_ms"]);
+const INT_SETTINGS = new Set(["max_open_positions", "max_entries_per_cycle", "min_minutes_between_entries", "max_holding_hours", "max_quote_age_seconds", "latency_ms"]);
 
 function publicSettings(config: Any) {
   return Object.fromEntries(

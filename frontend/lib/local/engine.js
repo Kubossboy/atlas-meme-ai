@@ -12,7 +12,11 @@ export const DEFAULTS = Object.freeze({
   riskPerTradePct: 0.01,
   maxRiskPerTradePct: 0.02,
   maxPortfolioExposurePct: 0.5,
-  maxOpenPositions: 5,
+  maxOpenPositions: 3,
+  // Entry pacing: at most this many buys per pass, and a pause between buys,
+  // so the bot does not fill every slot at once on the same market move.
+  maxEntriesPerCycle: 1,
+  minMinutesBetweenEntries: 10,
   maxPositionPct: 0.1,
   dailyLossLimitPct: 0.05,
   minOrderUsd: 5,
@@ -73,6 +77,8 @@ export function validateConfig(config) {
   if (c.partialTakeProfitPct >= c.takeProfitPct) problems.push("partialTakeProfitPct must be below takeProfitPct");
   if (c.stopLossPct <= 0 || c.stopLossPct >= 1) problems.push("stopLossPct must be between 0 and 1");
   if (c.maxOpenPositions < 1) problems.push("maxOpenPositions must be at least 1");
+  if (!(c.maxEntriesPerCycle >= 1)) problems.push("maxEntriesPerCycle must be at least 1");
+  if (!(c.minMinutesBetweenEntries >= 0)) problems.push("minMinutesBetweenEntries cannot be negative");
   return problems;
 }
 
@@ -157,6 +163,28 @@ export function activityScore(volume24h, liquidityUsd) {
 export const DEFAULT_BUY_SCORE = 70;
 
 /**
+ * Entry timing filters (fixed, never tuned): a BUY waits while the token is
+ * spiking (chasing the top), falling right now, or sold harder than bought in
+ * the last 5 minutes. Missing short-term data skips the check.
+ */
+export const ENTRY_FILTERS = Object.freeze({ maxChange5m: 12, maxChange1h: 50, minChange5m: -5, minBuyRatio5m: 0.5, minTxns5m: 20 });
+
+export function entryTimingProblem(token) {
+  const f = ENTRY_FILTERS;
+  const c5 = token.priceChange5m;
+  const c1h = token.priceChange1h;
+  if (typeof c5 === "number" && c5 > f.maxChange5m) return `chasing: up ${Math.round(c5)}% in 5 minutes`;
+  if (typeof c1h === "number" && c1h > f.maxChange1h) return `chasing: up ${Math.round(c1h)}% in 1 hour`;
+  if (typeof c5 === "number" && c5 < f.minChange5m) return `falling: ${Math.round(c5)}% in 5 minutes`;
+  const buys = token.buys5m;
+  const sells = token.sells5m;
+  if (typeof buys === "number" && typeof sells === "number" && buys + sells >= f.minTxns5m && buys / (buys + sells) < f.minBuyRatio5m) {
+    return `more sells than buys in 5 minutes (${buys}/${sells})`;
+  }
+  return null;
+}
+
+/**
  * `strategy` = { weights, buyScore } overrides the default weights and BUY
  * score (the self-learning loop tunes them). The other BUY conditions
  * (confidence >= 0.6, 3+ factors, safety >= 55, tradeable regime, anti-FOMO)
@@ -204,6 +232,7 @@ export function scoreToken(token, regime, authorities = {}, smart = undefined, s
     action = "AVOID";
     reasons.push("safety below 40");
   } else if (used < 3 || confidence < 0.6) reasons.push("fewer than 3 factors or confidence below 0.6");
+  else if (score >= buyScore && risk.safety >= 55 && entryTimingProblem(token)) reasons.push(entryTimingProblem(token));
   else if (score >= buyScore && risk.safety >= 55) {
     action = "BUY";
     reasons.push("score, safety, and factors cleared the buy rule");
@@ -540,12 +569,13 @@ function openPosition(state, signal, quote, now) {
 }
 
 /** Mark open positions and run their exits. `quoteOf(mint)` gives the latest quote. */
-export function runExits(state, quoteOf, now) {
+export function runExits(state, quoteOf, now, options = {}) {
   const c = state.config;
   const exits = [];
   for (const p of state.positions.filter((x) => x.status === "open")) {
     const quote = quoteOf(p.mint);
     const problem = quoteProblem(quote, c);
+    if (problem && options.quiet) continue; // fast checks skip tokens without a fresh price; the full pass reports them
     if (problem) {
       riskEvent(state, now, "exit_deferred", `cannot evaluate exits: ${problem}`, p.mint);
       exits.push({ id: p.id, action: "deferred", reason: problem });
@@ -572,9 +602,21 @@ export function runExits(state, quoteOf, now) {
 
 /** Open paper positions for the BUY signals that pass every limit. */
 export function runEntries(state, signals, quoteOf, now) {
+  const c = state.config;
   const entries = [];
-  for (const s of signals.filter((x) => x.action === "BUY")) {
-    entries.push({ mint: s.mint, ...openPosition(state, s, quoteOf(s.mint), now) });
+  const pause = (c.minMinutesBetweenEntries ?? 0) * 60e3;
+  const paused = state.lastEntryAt != null && now - state.lastEntryAt < pause;
+  let opened = 0;
+  // Best score first; one buy at a time, then a pause before the next.
+  const buys = signals.filter((x) => x.action === "BUY").sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  for (const s of paused ? [] : buys) {
+    if (opened >= (c.maxEntriesPerCycle ?? Infinity)) break;
+    const result = openPosition(state, s, quoteOf(s.mint), now);
+    entries.push({ mint: s.mint, ...result });
+    if (result.action === "opened") {
+      opened += 1;
+      state.lastEntryAt = now;
+    }
   }
   // entry keys older than an hour can no longer block anything
   const bucketMs = state.config.entryCooldownMinutes * 60e3;

@@ -202,6 +202,16 @@ The owner asked for the bot's own AI model built on an open-source base. It is a
 
 Verified on 2026-12-02: 49 browser tests pass (dataset labels, tree evaluation and missing-value rules, malformed models refused, gate blocks and allows, model shadow book). `train.py` on 8,000 synthetic rows with a planted pattern found it (test AUC 0.93), and the JavaScript evaluation matched LightGBM within 3e-16 (about 1 ms for 50 tokens). Live: the dataset recorded 69 samples in its first 15 minutes; an invalid model upload was refused. No model is installed yet: the first one needs about 3,000 labeled samples, and a model worth using needs more days of data.
 
+## Fewer, better-timed entries and 15-second exit checks
+
+Live on 2026-12-02, 14 of 16 closed trades hit the stop loss: the bot filled all five slots in the same minute, often at the top of a spike, and most stopped out within minutes.
+
+- Entry pacing (`engine.js` `runEntries`): at most `maxEntriesPerCycle` (1) buy per pass, best score first, then `minMinutesBetweenEntries` (10) before the next; `maxOpenPositions` default 3 (live set to 3). Both are owner settings. Shadow books share the limits.
+- Entry timing filters (`entryTimingProblem`, fixed, applied in `scoreToken` for every book): a BUY waits when the token rose more than 12% in 5 minutes or 50% in 1 hour (chasing), fell more than 5% in 5 minutes, or had more sells than buys in 5 minutes (20+ trades). Missing short-term data skips the check.
+- Faster exits (cloud): the Durable Object alarm ticks every 15 seconds. Between full 60-second passes it re-prices open positions with Jupiter (one request) and runs stop loss, take profit and trailing stop on them (`runExits(..., { quiet: true })` skips tokens without a fresh price). Storage is written only when something was sold; a sale or a webhook buy runs the next full pass right away.
+
+Verified: 51 browser tests pass (pacing, timing filters). Live: open positions were marked every 15 seconds (07:58:58, 07:59:13, 07:59:28, 07:59:43) between full passes.
+
 ## Known limitations
 
 - Token discovery is DexScreener's latest profile list, not a full scan of every launchpad.
@@ -212,7 +222,7 @@ Verified on 2026-12-02: 49 browser tests pass (dataset labels, tree evaluation a
 - Signal weights are the initial spec weights. They are not optimized. Most live signals stay `WAIT` because wallet and social factors are missing.
 - Paper fills are estimated from the latest DexScreener price and pool liquidity with a constant-product model. There is no historical pool state, no per-token Jupiter quote (keyless rate limit is 0.5 requests/second), and no route through several pools. Latency is a fixed adverse drift, not a replay of later prices.
 - Positions are marked at the stored provider price, not at the executable sell price, so unrealized PnL does not include exit slippage.
-- Exits run once per cycle (60 s) on stored snapshots (DexScreener every 90 s). A gap through the stop fills at the lower observed price.
+- Exits run once per cycle (60 s) on stored snapshots in the server and browser modes (cloud mode checks open positions every 15 s). A gap through the stop fills at the lower observed price.
 - Live signals rarely reach `BUY` because wallet and social factors are usually missing, so few paper trades are expected without X or wallet data.
 - WebSocket events are polled from the database every two seconds per connection, not pushed by the worker through Redis. That is fine for one user; many viewers would each poll.
 - The e2e close-position test needs the seeded quote to be under 180 seconds old, so the seed runs right before the tests.

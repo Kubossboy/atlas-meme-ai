@@ -25,6 +25,8 @@ const GROUPS: { title: string; fields: FieldSpec[] }[] = [
       { key: "max_position_pct", label: "Maximum position size", unit: "pct", help: "Share of equity." },
       { key: "max_portfolio_exposure_pct", label: "Maximum portfolio exposure", unit: "pct" },
       { key: "max_open_positions", label: "Maximum open positions", unit: "int" },
+      { key: "max_entries_per_cycle", label: "Maximum buys per minute", unit: "int", help: "The best-scoring signals go first." },
+      { key: "min_minutes_between_entries", label: "Minutes between buys", unit: "int", help: "A pause after each buy so one market move cannot fill every slot." },
       { key: "daily_loss_limit_pct", label: "Daily loss limit", unit: "pct", help: "New entries stop for the rest of the UTC day." },
       { key: "min_order_usd", label: "Minimum order", unit: "usd" },
       { key: "min_liquidity_usd", label: "Minimum token liquidity", unit: "usd" },

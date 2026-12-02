@@ -110,7 +110,7 @@ test("a cycle opens one position, stops out, and the book reconciles", () => {
   const first = runCycle(state, market(T0 + 60e3), T0 + 60e3);
   assert.equal(first.entries.find((e) => e.mint === MINT).action, "opened");
   const again = runCycle(state, market(T0 + 120e3), T0 + 120e3);
-  assert.equal(again.entries.find((e) => e.mint === MINT).action, "already_handled");
+  assert.equal(again.entries.length, 0, "the pause between buys holds further entries");
   assert.equal(state.positions.filter((p) => p.status === "open").length, 1);
   const p = state.positions[0];
   close(p.costBasis, (500 * 0.01) / 0.15 + p.fees, 1e-6);
@@ -163,7 +163,7 @@ test("stale data defers exits; paused bots open nothing; manual close works", ()
 });
 
 test("risk limits cap open positions", () => {
-  const state = newState({ maxOpenPositions: 1 });
+  const state = newState({ maxOpenPositions: 1, maxEntriesPerCycle: 5, minMinutesBetweenEntries: 0 });
   state.status = "running";
   const tokens = (at) => [
     token({ observedAt: at }),
@@ -239,4 +239,33 @@ test("no re-entry into a token within 24 hours of its stop loss", () => {
   assert.match(blocked.reasons.join(), /stopped out of this token/);
   assert.equal(sizeEntry(s, "FixtureMint11111111111111111111111111111111", now + 24 * 3600e3).allowed, true);
   assert.equal(sizeEntry(s, "FixtureOther1111111111111111111111111111111", now).allowed, true);
+});
+
+test("one buy per pass, the best score first, then a pause", () => {
+  const state = newState();
+  state.status = "running";
+  const two = "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr";
+  const tokens = (at) => [token({ observedAt: at }), token({ mint: two, symbol: "TWO", observedAt: at, volume24h: 9_000_000 }), ...fillers(at)];
+  const auth = { ...safe, [two]: safe[MINT] };
+  runCycle(state, { tokens: tokens(T0), solPrice: 150, authorities: auth }, T0);
+  const r = runCycle(state, { tokens: tokens(T0 + 60e3), solPrice: 150, authorities: auth }, T0 + 60e3);
+  assert.equal(r.entries.length, 1);
+  const bought = r.entries[0].mint;
+  const scores = Object.fromEntries(r.signals.map((x) => [x.mint, x.score]));
+  assert.equal(bought, scores[two] > scores[MINT] ? two : MINT);
+  const paused = runCycle(state, { tokens: tokens(T0 + 5 * 60e3), solPrice: 150, authorities: auth }, T0 + 5 * 60e3);
+  assert.equal(paused.entries.length, 0);
+  const later = runCycle(state, { tokens: tokens(T0 + 11 * 60e3), solPrice: 150, authorities: auth }, T0 + 11 * 60e3);
+  assert.equal(later.entries.filter((e) => e.action === "opened").length, 1);
+});
+
+test("timing filters hold buys that chase a spike or catch a dump", async () => {
+  const { entryTimingProblem } = await import("./engine.js");
+  assert.equal(entryTimingProblem({}), null);
+  assert.match(entryTimingProblem({ priceChange5m: 20 }), /chasing/);
+  assert.match(entryTimingProblem({ priceChange1h: 80 }), /chasing/);
+  assert.match(entryTimingProblem({ priceChange5m: -8 }), /falling/);
+  assert.match(entryTimingProblem({ buys5m: 10, sells5m: 30 }), /more sells/);
+  assert.equal(entryTimingProblem({ buys5m: 2, sells5m: 5 }), null, "too few trades to judge");
+  assert.equal(entryTimingProblem({ priceChange5m: 3, priceChange1h: 20, buys5m: 40, sells5m: 30 }), null);
 });

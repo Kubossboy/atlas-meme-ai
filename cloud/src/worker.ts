@@ -9,7 +9,8 @@ import { DurableObject } from "cloudflare:workers";
 import { type ApiContext, LocalApiError, handleApi } from "../../frontend/lib/local/api-core";
 import { cycleOnce, pollWalletsSoon } from "../../frontend/lib/local/cycle";
 import { FEATURES, newDataset, takeDone } from "../../frontend/lib/local/dataset.js";
-import { newState } from "../../frontend/lib/local/engine.js";
+import { jupiterPrices } from "../../frontend/lib/local/data.js";
+import { newState, runExits } from "../../frontend/lib/local/engine.js";
 import { modelInfo, validateModel } from "../../frontend/lib/local/model.js";
 import { ingestWebhook, testKey } from "../../frontend/lib/local/wallets.js";
 import {
@@ -36,6 +37,8 @@ export interface Env {
 type Any = any;
 
 const CYCLE_MS = 60_000;
+/** Open positions are re-priced (Jupiter) and checked for exits this often between full passes. */
+const EXIT_TICK_MS = 15_000;
 /** At most 20 Helius requests a minute: under the free plan's 50 outgoing requests per invocation (the market pass uses about 8) and about 0.9M Helius credits a month at most. */
 const WALLET_REQUEST_BUDGET = 20;
 const LOGIN_MAX_FAILURES = 5;
@@ -79,6 +82,37 @@ export class AtlasEngine extends DurableObject<Env> {
   private dataset: Any | null = null;
   private chunk: { key: string; rows: Any[] } | null = null;
   private model: Any | null | undefined;
+  private fullPassDue = false;
+
+  /** Between full passes: fresh Jupiter prices for open positions, stop loss and take profit only. */
+  private async fastExits(): Promise<void> {
+    if (this.busy) return;
+    const s = await this.load();
+    if (s.status === "stopped") return;
+    const open = (s.positions as Any[]).filter((p) => p.status === "open");
+    if (!open.length) return;
+    this.busy = true;
+    try {
+      const prices = (await jupiterPrices(open.map((p) => p.mint))) as Record<string, number>;
+      const rows = s.marketCache?.rows ?? {};
+      const now = Date.now();
+      const exits = runExits(
+        s,
+        (mint: string) => ({ priceUsd: prices[mint] ?? null, liquidityUsd: rows[mint]?.liquidityUsd ?? null, ageSeconds: prices[mint] ? 0 : null }),
+        now,
+        { quiet: true },
+      );
+      // Storage is written only when something was sold (the full pass saves marks every minute).
+      if (exits.some((e: Any) => e.action !== "deferred" && e.action !== "rejected")) {
+        this.fullPassDue = true; // re-score right after an exit
+        await this.persist();
+      }
+    } catch {
+      // the next full pass reports provider problems
+    } finally {
+      this.busy = false;
+    }
+  }
 
   private async loadModel(): Promise<Any | null> {
     if (this.model === undefined) this.model = (await this.ctx.storage.get<Any>(ML_MODEL)) ?? null;
@@ -205,9 +239,14 @@ export class AtlasEngine extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    // Arm the next pass first, so a failed pass never stops the engine.
-    await this.ctx.storage.setAlarm(Date.now() + CYCLE_MS);
-    await this.runCycle();
+    // Arm the next tick first, so a failed pass never stops the engine.
+    await this.ctx.storage.setAlarm(Date.now() + EXIT_TICK_MS);
+    const s = await this.load();
+    const sinceFull = Date.now() - (s._runner?.lastRunAt ?? 0);
+    if (this.fullPassDue || sinceFull >= CYCLE_MS - 2000) {
+      this.fullPassDue = false;
+      await this.runCycle();
+    } else await this.fastExits();
   }
 
   private async runCycle(): Promise<void> {
@@ -239,7 +278,10 @@ export class AtlasEngine extends DurableObject<Env> {
       mode: "cloud",
       state: s,
       save: () => undefined, // persisted after every changing request
-      runNow: () => this.ensureAlarm(500),
+      runNow: () => {
+        this.fullPassDue = true;
+        return this.ensureAlarm(500);
+      },
       pollWalletsSoon: () => pollWalletsSoon(s),
       runnerStatus: () => ({ busy: this.busy, lastRunAt: s._runner?.lastRunAt ?? null, lastError: s._runner?.lastError ?? null }),
       heliusConfigured,
@@ -279,6 +321,7 @@ export class AtlasEngine extends DurableObject<Env> {
     // Only the wallet data changed; writing one value keeps storage writes low.
     await this.ctx.storage.put(STATE_PREFIX + "walletTracking", tracking);
     if (result.buys > 0) {
+      this.fullPassDue = true;
       const target = Math.max(Date.now() + 2000, (s._runner?.lastRunAt ?? 0) + HOOK_MIN_GAP_MS);
       const current = await this.ctx.storage.getAlarm();
       if (current === null || current > target) await this.ctx.storage.setAlarm(target);

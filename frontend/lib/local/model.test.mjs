@@ -6,22 +6,22 @@ import { newState, runCycle } from "./engine.js";
 import { runShadows } from "./learning.js";
 import { modelInfo, predict, validateModel } from "./model.js";
 
-// One tree: buy_ratio_5m <= 0.6 goes left (-1), else right (+1); missing goes right.
+// One tree: buy_ratio_1h <= 0.6 goes left (-1), else right (+1); missing goes right.
 const stump = (threshold = 0.6) => ({
   kind: "atlas-gbdt",
   version: "t1",
   features: FEATURES,
   base: 0,
   threshold,
-  trees: [{ f: [FEATURES.indexOf("buy_ratio_5m"), 0, 0], t: [0.6, 0, 0], l: [1, -1, -1], r: [2, -1, -1], v: [0, -1, 1], d: [0, 0, 0], m: ["n", "-", "-"] }],
+  trees: [{ f: [FEATURES.indexOf("buy_ratio_1h"), 0, 0], t: [0.6, 0, 0], l: [1, -1, -1], r: [2, -1, -1], v: [0, -1, 1], d: [0, 0, 0], m: ["n", "-", "-"] }],
 });
 const sigmoid = (z) => 1 / (1 + Math.exp(-z));
 
 test("tree evaluation follows splits and missing-value rules", () => {
   const m = stump();
   assert.ok(validateModel(m));
-  assert.equal(predict(m, { buy_ratio_5m: 0.5 }), sigmoid(-1));
-  assert.equal(predict(m, { buy_ratio_5m: 0.9 }), sigmoid(1));
+  assert.equal(predict(m, { buy_ratio_1h: 0.5 }), sigmoid(-1));
+  assert.equal(predict(m, { buy_ratio_1h: 0.9 }), sigmoid(1));
   assert.equal(predict(m, {}), sigmoid(1), "missing goes the default way");
   m.trees[0].m[0] = "-";
   assert.equal(predict(m, {}), sigmoid(-1), "with rule '-' missing counts as 0");
@@ -38,7 +38,7 @@ test("malformed models are refused", () => {
 
 function market(now, buyRatio) {
   const token = (mint, extra = {}) => ({ mint, symbol: mint.slice(0, 4), priceUsd: 1, liquidityUsd: 500_000, volume24h: 2_000_000, priceChange24h: 40, observedAt: now, ...extra });
-  const main = token("FixtureMint11111111111111111111111111111111", { buys5m: buyRatio * 100, sells5m: (1 - buyRatio) * 100 });
+  const main = token("FixtureMint11111111111111111111111111111111", { buys1h: buyRatio * 100, sells1h: (1 - buyRatio) * 100 });
   return {
     tokens: [main, token("FixtureFiller1111111111111111111111111111111", { priceChange24h: -5 }), token("FixtureFiller2222222222222222222222222222222", { priceChange24h: -5 })],
     solPrice: 106,
