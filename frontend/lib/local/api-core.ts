@@ -599,10 +599,23 @@ export async function handleApi(ctx: ApiContext, method: string, path: string, b
       if (!revert(s, id, now)) throw new LocalApiError(404, "no such learning change");
       s.log.unshift({ id: s.nextId++, at: now, kind: "learning", text: `owner reverted learning change #${id}` });
       save();
+    } else if (p === "/learning/model-gate" && m === "PATCH") {
+      const on = Boolean((body as Any)?.enabled);
+      s.strategy = { ...(s.strategy ?? {}), modelGate: on };
+      s.log.unshift({ id: s.nextId++, at: now, kind: "learning", text: `model gate ${on ? "on: live buys also need the model's approval" : "off"}` });
+      save();
     } else if (p !== "/learning" || m !== "GET") {
       throw new LocalApiError(405, "method not allowed");
     }
     const live = sanitize(liveParams(s));
+    const modelBook = learning.model
+      ? {
+          version: learning.model.version,
+          started_at: iso(learning.model.startedAt),
+          open_positions: learning.model.book.positions.filter((x: Any) => x.status === "open").length,
+          stats: bookStats(learning.model.book, now),
+        }
+      : null;
     return {
       enabled: learning.enabled,
       generation: learning.generation,
@@ -627,6 +640,8 @@ export async function handleApi(ctx: ApiContext, method: string, path: string, b
       })),
       factors: factorStats(s, now),
       history: learning.history.map((h: Any) => ({ ...h, at: iso(h.at) })),
+      model_gate: Boolean(s.strategy?.modelGate),
+      model_book: modelBook,
     };
   }
 

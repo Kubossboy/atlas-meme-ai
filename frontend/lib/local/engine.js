@@ -4,6 +4,9 @@
 // browser and in `node --test`. Paper only: nothing here can sign or send a
 // transaction, and it never asks for a wallet key.
 
+import { featuresFor } from "./dataset.js";
+import { predict } from "./model.js";
+
 export const DEFAULTS = Object.freeze({
   startingCapital: 500,
   riskPerTradePct: 0.01,
@@ -613,6 +616,7 @@ export function runCycle(state, market, now) {
     .filter((t) => t.mint !== SOL_MINT)
     .map((t) => scoreToken(t, regime, state.authorities[t.mint], market.smartMoney?.[t.mint], state.strategy))
     .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  if (market.model) applyModel(state, market, signals, regime, now);
   state.lastSignals = signals.slice(0, 60).map((x) => ({ ...x, at: now }));
   state.lastRegime = { ...regime, at: now, tradeableTokenCount: tradeable };
   state.lastTokens = market.tokens
@@ -644,6 +648,31 @@ export function runCycle(state, market, now) {
   });
   if (state.equityHistory.length > 2000) state.equityHistory = state.equityHistory.filter((_, i) => i % 2 === 0);
   return { exits, entries, regime, signals, book };
+}
+
+/**
+ * Adds the trained model's win chance to each signal (`signal.model`). With
+ * the owner's model gate on, a BUY also needs the model to clear its
+ * threshold; the model can only remove buys, never add them.
+ */
+export function applyModel(state, market, signals, regime, now) {
+  const model = market.model;
+  const byMint = new Map(market.tokens.map((t) => [t.mint, t]));
+  for (const signal of signals) {
+    const token = byMint.get(signal.mint);
+    if (!token) continue;
+    let p;
+    try {
+      p = predict(model, featuresFor(token, signal, state.authorities[signal.mint], market.smartMoney?.[signal.mint], regime, now));
+    } catch {
+      continue;
+    }
+    signal.model = { p: Math.round(p * 1e4) / 1e4, threshold: model.threshold, pass: p >= model.threshold };
+    if (state.strategy?.modelGate && signal.action === "BUY" && !signal.model.pass) {
+      signal.action = "WAIT";
+      signal.reasons.push(`model gives ${Math.round(p * 100)}% chance; needs ${Math.round(model.threshold * 100)}%`);
+    }
+  }
 }
 
 export const SOL_MINT = "So11111111111111111111111111111111111111112";

@@ -286,3 +286,106 @@ export function SelfLearning() {
     </Section>
   );
 }
+
+type DatasetInfo = { stats: { recorded: number; labeled: number; stale: number }; pending: number; labeled_total: number; label: string };
+type ModelInfo = {
+  version: string | null;
+  created_at: string | null;
+  threshold: number;
+  trees: number;
+  features: number;
+  notes: string | null;
+  metrics: {
+    samples?: number;
+    test_samples?: number;
+    auc?: number | null;
+    base_rate?: number;
+    selected?: number;
+    selected_win_rate?: number | null;
+    selected_avg_payoff?: number | null;
+    top_features?: string[];
+  };
+};
+type ModelBook = { version: string; started_at: string; open_positions: number; stats: Stats };
+
+const MIN_SAMPLES = 3000;
+
+/** Cloud mode: the bot's own prediction model, its training data, and its shadow book. */
+export function PredictionModel() {
+  const dataset = useApi<DatasetInfo>("/api/v1/ml/dataset", 60000);
+  const model = useApi<{ model: ModelInfo | null; gate: boolean }>("/api/v1/ml/model", 60000);
+  const learning = useApi<Learning & { model_gate: boolean; model_book: ModelBook | null }>("/api/v1/learning", 30000, ["paper_trades"]);
+  const { owner, requestSignIn } = useSession();
+  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+
+  async function toggleGate(enabled: boolean) {
+    if (!owner) {
+      requestSignIn();
+      return;
+    }
+    const problem = await mutate("/api/v1/learning/model-gate", { method: "PATCH", body: JSON.stringify({ enabled }) });
+    setMessage(problem ? { tone: "error", text: problem } : { tone: "info", text: enabled ? "Live buys now also need the model's approval." : "Model gate off." });
+    model.reload();
+    learning.reload();
+  }
+
+  const info = model.data?.model ?? null;
+  const book = learning.data?.model_book ?? null;
+  const labeled = dataset.data?.labeled_total ?? 0;
+  return (
+    <Section
+      title="Prediction model"
+      description="ATLAS's own machine-learning model (LightGBM, trained with ml/train.py on the bot's data). Every 5 minutes each liquid token is recorded with what the bot saw; an hour later it is labeled a win if it rose 20% before it fell 15%."
+    >
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1 text-sm">
+          <span className="font-medium">Training data</span>
+          <span className="text-muted-foreground">
+            {num(labeled, 0)} labeled samples · {num(dataset.data?.pending ?? 0, 0)} being followed ·{" "}
+            {labeled >= MIN_SAMPLES ? "enough to train" : `${Math.min(100, Math.round((labeled / MIN_SAMPLES) * 100))}% of the ${num(MIN_SAMPLES, 0)} needed for a first model`}
+          </span>
+        </div>
+        {info ? (
+          <div className="flex flex-col gap-2 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <Status value="active" />
+              <span>
+                Model {info.version} · {info.trees} trees · buys at ≥ {pct(info.threshold, 0)} win chance
+              </span>
+            </div>
+            <span className="text-muted-foreground">
+              Test on unseen recent data: AUC {num(info.metrics.auc ?? null, 3)} · base win rate {pct(info.metrics.base_rate ?? null, 1)} · picks{" "}
+              {num(info.metrics.selected ?? null, 0)} won {pct(info.metrics.selected_win_rate ?? null, 1)} · avg payoff{" "}
+              {pct(info.metrics.selected_avg_payoff ?? null, 1)} per trade
+            </span>
+            {info.notes ? <span className="text-muted-foreground">{info.notes}</span> : null}
+            {info.metrics.top_features?.length ? (
+              <span className="text-xs text-muted-foreground">Most useful facts: {info.metrics.top_features.join(", ")}</span>
+            ) : null}
+          </div>
+        ) : (
+          <EmptyState title="No model yet">The first model can be trained once enough labeled samples exist. Until then the bot trades with its scoring rules.</EmptyState>
+        )}
+        {book ? (
+          <div className="flex flex-col gap-1 text-sm">
+            <span className="font-medium">Model shadow book (since {time(book.started_at)})</span>
+            <span className="text-muted-foreground">
+              Equity {num(book.stats.equity, 2)} USD · return <Delta value={book.stats.return}>{pct(book.stats.return, 1)}</Delta> · {book.stats.closedTrades} closed trades · win rate{" "}
+              {pct(book.stats.winRate, 0)} · {book.open_positions} open
+            </span>
+          </div>
+        ) : null}
+        {info ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <Status value={model.data?.gate ? "enabled" : "disabled"} />
+            <span className="text-sm text-muted-foreground">Model gate: live buys also need the model&apos;s approval. It can only block buys, never add them.</span>
+            <Button type="button" size="sm" variant="outline" onClick={() => void toggleGate(!model.data?.gate)}>
+              {model.data?.gate ? "Turn off" : "Turn on"}
+            </Button>
+          </div>
+        ) : null}
+        {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
+      </div>
+    </Section>
+  );
+}

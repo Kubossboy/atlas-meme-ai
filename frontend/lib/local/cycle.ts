@@ -19,6 +19,8 @@ export type CycleOptions = {
   missingKeyDetail?: string;
   /** ML dataset (dataset.js) to record samples and labels into; cloud mode only. */
   dataset?: Any;
+  /** Trained model (model.js); scores signals and trades its own shadow book. */
+  model?: Any;
 };
 
 export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
@@ -57,7 +59,7 @@ export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
       : "; webhook on, no delivery yet (polling every 3 min)"
     : "";
   s.providers.helius = { status: walletStatus + (walletStatus.startsWith("live") ? hookNote : ""), checkedAt };
-  const snapshot = { ...market, smartMoney: smart };
+  const snapshot = { ...market, smartMoney: smart, model: options.model ?? null };
   runCycle(s, snapshot, Date.now());
   // Shadow strategies trade the same snapshot; once a day the best one may tune the live strategy.
   const learned = learningStep(s, snapshot, Date.now());

@@ -10,6 +10,7 @@ import { type ApiContext, LocalApiError, handleApi } from "../../frontend/lib/lo
 import { cycleOnce, pollWalletsSoon } from "../../frontend/lib/local/cycle";
 import { FEATURES, newDataset, takeDone } from "../../frontend/lib/local/dataset.js";
 import { newState } from "../../frontend/lib/local/engine.js";
+import { modelInfo, validateModel } from "../../frontend/lib/local/model.js";
 import { ingestWebhook, testKey } from "../../frontend/lib/local/wallets.js";
 import {
   CSRF_COOKIE,
@@ -53,6 +54,8 @@ const ML_PENDING = "ml:pending";
 const ML_INDEX = "ml:index";
 const ML_CHUNK = "ml:chunk:";
 const ML_KEEP_DAYS = 120;
+const ML_MODEL = "ml:model";
+const ML_MODEL_MAX_BYTES = 1_800_000;
 
 const SECURITY_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -75,6 +78,38 @@ export class AtlasEngine extends DurableObject<Env> {
   private heliusKey: string | null | undefined;
   private dataset: Any | null = null;
   private chunk: { key: string; rows: Any[] } | null = null;
+  private model: Any | null | undefined;
+
+  private async loadModel(): Promise<Any | null> {
+    if (this.model === undefined) this.model = (await this.ctx.storage.get<Any>(ML_MODEL)) ?? null;
+    return this.model;
+  }
+
+  /** GET is public (model summary, no trees); PUT and DELETE are owner only. */
+  private async modelRoute(request: Request, method: string, s: Any): Promise<Response> {
+    if (method === "PUT") {
+      const text = await request.text();
+      if (text.length > ML_MODEL_MAX_BYTES) return json({ detail: "Model too large (limit 1.8 MB)." }, 413);
+      let model: Any;
+      try {
+        model = JSON.parse(text);
+        validateModel(model);
+      } catch (error) {
+        return json({ detail: `Not a valid model: ${error instanceof Error ? error.message : "parse error"}` }, 422);
+      }
+      await this.ctx.storage.put(ML_MODEL, model);
+      this.model = model;
+      s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "learning", text: `prediction model ${model.version ?? ""} installed (${model.trees.length} trees)` });
+      await this.persist();
+    } else if (method === "DELETE") {
+      await this.ctx.storage.delete(ML_MODEL);
+      this.model = null;
+      if (s.strategy?.modelGate) s.strategy.modelGate = false;
+      s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "learning", text: "prediction model removed" });
+      await this.persist();
+    } else if (method !== "GET") return json({ detail: "Method not allowed." }, 405);
+    return json({ model: modelInfo(await this.loadModel()), gate: Boolean(s.strategy?.modelGate) });
+  }
 
   private async loadDataset(): Promise<Any> {
     this.dataset ??= (await this.ctx.storage.get<Any>(ML_PENDING)) ?? newDataset();
@@ -186,6 +221,7 @@ export class AtlasEngine extends DurableObject<Env> {
         walletRequestBudget: WALLET_REQUEST_BUDGET,
         missingKeyDetail: "add a Helius API key in Settings",
         dataset: await this.loadDataset(),
+        model: await this.loadModel(),
       });
       s._runner.lastError = null;
     } catch (error) {
@@ -423,6 +459,8 @@ export class AtlasEngine extends DurableObject<Env> {
       if (changing) await this.persist();
       return json(this.webhookStatus(s));
     }
+
+    if (p === "/ml/model") return this.modelRoute(request, method, s);
 
     try {
       const result = await handleApi(this.context(s, Boolean(await this.helius())), method, url.pathname + url.search, changing ? await request.json().catch(() => undefined) : undefined);

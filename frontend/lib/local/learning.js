@@ -17,6 +17,7 @@
 // minimum liquidity, safety >= 55, confidence >= 0.6, and paper-only
 // execution. Nothing here can sign or send a transaction.
 
+import { featuresFor } from "./dataset.js";
 import {
   DEFAULT_BUY_SCORE,
   SOL_MINT,
@@ -26,6 +27,7 @@ import {
   runExits,
   scoreToken,
 } from "./engine.js";
+import { predict } from "./model.js";
 
 export const EVALUATE_EVERY_MS = 24 * 3600e3;
 export const WINDOW_MS = 7 * 24 * 3600e3;
@@ -217,6 +219,45 @@ export function runShadows(state, market, now) {
     }
     trimBook(book);
   }
+  if (market.model) runModelBook(state, market, tokens, regime, quoteOf, now);
+}
+
+/**
+ * The model's own shadow book: live exits and risk limits, but it buys when
+ * the trained model clears its threshold (and the token passes the fixed
+ * safety rules: safety >= 55, tradeable regime, not up 100%+, not AVOID).
+ * A new model version starts a fresh book so each version is judged alone.
+ */
+export function runModelBook(state, market, tokens, regime, quoteOf, now) {
+  const learning = state.learning;
+  const model = market.model;
+  const version = model.version ?? model.created_at ?? "model";
+  if (!learning.model || learning.model.version !== version) {
+    learning.model = { version, startedAt: now, book: newBook(state, sanitize(liveParams(state)), now) };
+  }
+  const book = learning.model.book;
+  book.config = { ...state.config, ...exitConfig(sanitize(liveParams(state))) };
+  const today = new Date(now).toISOString().slice(0, 10);
+  if (!book.dayStart || book.dayStart.date !== today) book.dayStart = { date: today, equity: portfolio(book).equity };
+  runExits(book, quoteOf, now);
+  // The live cycle already scored these tokens with the model (engine.js applyModel); reuse that.
+  const live = new Map((state.lastSignals ?? []).map((x) => [x.mint, x]));
+  const signals = tokens.map((t) => {
+    const scored = live.get(t.mint);
+    const base = scored ?? scoreToken(t, regime, state.authorities[t.mint], market.smartMoney?.[t.mint], state.strategy);
+    const p = scored?.model?.p ?? predict(model, featuresFor(t, base, state.authorities[t.mint], market.smartMoney?.[t.mint], regime, now));
+    const allowed = regime.recommendation !== "NO TRADE" && !base.risk.extreme && base.safety >= 55 && base.action !== "AVOID";
+    return { ...base, action: allowed && p >= model.threshold ? "BUY" : "WAIT", model: { p: round(p), threshold: model.threshold } };
+  });
+  const pre = portfolio(book);
+  const lossLimit = pre.dayStartEquity > 0 && pre.dailyPnl <= -pre.dayStartEquity * book.config.dailyLossLimitPct;
+  if (!lossLimit) runEntries(book, signals, quoteOf, now);
+  const last = book.snapshots[book.snapshots.length - 1];
+  if (!last || now - last.at >= SNAPSHOT_MS) {
+    book.snapshots.push({ at: now, equity: round(portfolio(book).equity, 2) });
+    if (book.snapshots.length > 24 * 8) book.snapshots.splice(0, book.snapshots.length - 24 * 8);
+  }
+  trimBook(book);
 }
 
 /** 7-day statistics of one book. */
@@ -302,7 +343,7 @@ export function nudgeWeights(weights, stats) {
 }
 
 function applyLive(state, params) {
-  state.strategy = { weights: { ...params.weights }, buyScore: params.buyScore };
+  state.strategy = { ...(state.strategy ?? {}), weights: { ...params.weights }, buyScore: params.buyScore };
   for (const key of EXIT_KEYS) state.config[key] = params[key];
 }
 
