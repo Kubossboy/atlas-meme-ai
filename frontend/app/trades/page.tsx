@@ -47,13 +47,13 @@ export default function TradesPage() {
                     <TableHead>Time</TableHead>
                     <TableHead>Token</TableHead>
                     <TableHead>Side</TableHead>
-                    <TableHead>Reason</TableHead>
+                    <TableHead className="max-sm:hidden">Reason</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="text-right">Requested</TableHead>
-                    <TableHead className="text-right">Quote</TableHead>
-                    <TableHead className="text-right">Fill price</TableHead>
-                    <TableHead className="text-right">Quote age</TableHead>
-                    <TableHead>Failure</TableHead>
+                    <TableHead className="max-sm:hidden text-right">Quote</TableHead>
+                    <TableHead className="max-sm:hidden text-right">Fill price</TableHead>
+                    <TableHead className="max-sm:hidden text-right">Quote age</TableHead>
+                    <TableHead className="max-sm:hidden">Failure</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -62,17 +62,17 @@ export default function TradesPage() {
                       <TableCell className="text-xs text-muted-foreground">{ago(order.created_at)}</TableCell>
                       <TableCell>{order.symbol ?? short(order.mint)}</TableCell>
                       <TableCell>{order.side}</TableCell>
-                      <TableCell className="text-xs">{order.reason.replaceAll("_", " ")}</TableCell>
+                      <TableCell className="max-sm:hidden text-xs">{order.reason.replaceAll("_", " ")}</TableCell>
                       <TableCell>
                         <Status value={order.status} />
                       </TableCell>
                       <TableCell className="text-right font-mono">{usd(order.requested_notional_usd)}</TableCell>
-                      <TableCell className="text-right font-mono">{price(order.quote_price)}</TableCell>
-                      <TableCell className="text-right font-mono">{price(order.average_price)}</TableCell>
-                      <TableCell className="text-right font-mono">
+                      <TableCell className="max-sm:hidden text-right font-mono">{price(order.quote_price)}</TableCell>
+                      <TableCell className="max-sm:hidden text-right font-mono">{price(order.average_price)}</TableCell>
+                      <TableCell className="max-sm:hidden text-right font-mono">
                         {order.quote_age_seconds === null ? EMPTY : `${num(order.quote_age_seconds, 0)}s`}
                       </TableCell>
-                      <TableCell className="max-w-xs whitespace-normal text-xs">{order.failure_reason ?? EMPTY}</TableCell>
+                      <TableCell className="max-sm:hidden max-w-xs whitespace-normal text-xs">{order.failure_reason ?? EMPTY}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

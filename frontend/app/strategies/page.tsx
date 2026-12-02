@@ -57,7 +57,7 @@ function StrategyCard({ strategy, onChange }: { strategy: Strategy; onChange: ()
                     <span className="text-muted-foreground">{time(version.created_at)}</span>
                     <Status value={version.approved ? "approved" : "not approved"} />
                   </div>
-                  <pre className="mt-2 overflow-x-auto font-mono text-xs text-muted-foreground">
+                  <pre className="mt-2 font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
                     {JSON.stringify(version.config, null, 2)}
                   </pre>
                 </li>

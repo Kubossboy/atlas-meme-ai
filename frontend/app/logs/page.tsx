@@ -60,7 +60,7 @@ export default function LogsPage() {
           </div>
           <div className="flex flex-col gap-1">
             <Label htmlFor="log-source">Source</Label>
-            <select id="log-source" className="h-8 rounded-md border border-input bg-transparent px-2 text-sm" value={source} onChange={(e) => setSource(e.target.value)}>
+            <select id="log-source" className="h-9 rounded-md border border-input bg-transparent px-2 text-base sm:h-8 sm:text-sm" value={source} onChange={(e) => setSource(e.target.value)}>
               <option value="all" className="bg-background">All</option>
               <option value="system" className="bg-background">System and providers</option>
               <option value="risk" className="bg-background">Risk decisions</option>

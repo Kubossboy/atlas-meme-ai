@@ -126,6 +126,7 @@ function Scanner() {
   const selected = params.get("mint");
   const tokens = useApi<Page<TokenRow>>("/api/v1/tokens?page_size=100", 5000, ["tokens", "signals"]);
   const [query, setQuery] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
   const [action, setAction] = useState("all");
   const [minLiquidity, setMinLiquidity] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("score");
@@ -163,11 +164,19 @@ function Scanner() {
             <Label htmlFor="token-search">Search</Label>
             <Input id="token-search" type="search" placeholder="Symbol, name, or mint" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
-          <div className="flex flex-col gap-1">
+          <button
+            type="button"
+            className="justify-self-start text-xs text-muted-foreground underline sm:hidden"
+            aria-expanded={showFilters}
+            onClick={() => setShowFilters((v) => !v)}
+          >
+            {showFilters ? "Hide filters" : "More filters and sorting"}
+          </button>
+          <div className={`flex flex-col gap-1 ${showFilters ? "" : "max-sm:hidden"}`}>
             <Label htmlFor="token-action">Decision</Label>
             <select
               id="token-action"
-              className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
+              className="h-9 rounded-md border border-input bg-transparent px-2 text-base sm:h-8 sm:text-sm"
               value={action}
               onChange={(e) => setAction(e.target.value)}
             >
@@ -178,15 +187,15 @@ function Scanner() {
               ))}
             </select>
           </div>
-          <div className="flex flex-col gap-1">
+          <div className={`flex flex-col gap-1 ${showFilters ? "" : "max-sm:hidden"}`}>
             <Label htmlFor="token-liquidity">Minimum liquidity (USD)</Label>
             <Input id="token-liquidity" inputMode="numeric" placeholder="10000" value={minLiquidity} onChange={(e) => setMinLiquidity(e.target.value)} />
           </div>
-          <div className="flex flex-col gap-1">
+          <div className={`flex flex-col gap-1 ${showFilters ? "" : "max-sm:hidden"}`}>
             <Label htmlFor="token-sort">Sort by</Label>
             <select
               id="token-sort"
-              className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
+              className="h-9 rounded-md border border-input bg-transparent px-2 text-base sm:h-8 sm:text-sm"
               value={sortKey}
               onChange={(e) => setSortKey(e.target.value as SortKey)}
             >
@@ -210,15 +219,15 @@ function Scanner() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Token</TableHead>
-                    <TableHead className="text-right">Price</TableHead>
+                    <TableHead className="max-sm:hidden text-right">Price</TableHead>
                     <TableHead className="text-right">24h</TableHead>
-                    <TableHead className="text-right">Liquidity</TableHead>
-                    <TableHead className="text-right">Volume 24h</TableHead>
-                    <TableHead className="text-right">Market cap</TableHead>
+                    <TableHead className="max-sm:hidden text-right">Liquidity</TableHead>
+                    <TableHead className="max-sm:hidden text-right">Volume 24h</TableHead>
+                    <TableHead className="max-sm:hidden text-right">Market cap</TableHead>
                     <TableHead>Decision</TableHead>
-                    <TableHead>Score</TableHead>
-                    <TableHead>Safety</TableHead>
-                    <TableHead>Data</TableHead>
+                    <TableHead className="max-sm:hidden">Score</TableHead>
+                    <TableHead className="max-sm:hidden">Safety</TableHead>
+                    <TableHead className="max-sm:hidden">Data</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -233,21 +242,21 @@ function Scanner() {
                           </span>
                         </button>
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">{price(row.price_usd)}</TableCell>
+                      <TableCell className="max-sm:hidden text-right font-mono tabular-nums">{price(row.price_usd)}</TableCell>
                       <TableCell className="text-right">
                         <ChangeChip value={row.price_change_24h} />
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">{compactUsd(row.liquidity_usd)}</TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">{compactUsd(row.volume_h24)}</TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">{compactUsd(row.market_cap)}</TableCell>
+                      <TableCell className="max-sm:hidden text-right font-mono tabular-nums">{compactUsd(row.liquidity_usd)}</TableCell>
+                      <TableCell className="max-sm:hidden text-right font-mono tabular-nums">{compactUsd(row.volume_h24)}</TableCell>
+                      <TableCell className="max-sm:hidden text-right font-mono tabular-nums">{compactUsd(row.market_cap)}</TableCell>
                       <TableCell>{row.signal ? <Status value={row.signal.action} /> : EMPTY}</TableCell>
-                      <TableCell>
+                      <TableCell className="max-sm:hidden">
                         <Meter value={row.signal?.score} label={`Score for ${row.symbol ?? "token"}`} />
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="max-sm:hidden">
                         <Meter value={row.signal?.safety_score} good={55} warn={40} label={`Safety for ${row.symbol ?? "token"}`} />
                       </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
+                      <TableCell className="max-sm:hidden text-xs text-muted-foreground">
                         {row.quality} · {ago(row.observed_at ?? row.retrieved_at)}
                       </TableCell>
                     </TableRow>

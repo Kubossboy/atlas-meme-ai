@@ -30,8 +30,9 @@ export function PageHeader({
           </span>
         ) : null}
         <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="font-heading text-2xl font-semibold tracking-tight">{title}</h1>
-          <p className="max-w-3xl text-sm text-muted-foreground">{description}</p>
+          {/* On phones the top bar already shows the title. */}
+          <h1 className="font-heading text-2xl font-semibold tracking-tight max-lg:sr-only">{title}</h1>
+          <p className="max-w-3xl text-sm text-muted-foreground max-sm:line-clamp-2">{description}</p>
         </div>
       </div>
       {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}

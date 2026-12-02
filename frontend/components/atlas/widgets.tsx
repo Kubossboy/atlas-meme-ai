@@ -249,21 +249,21 @@ export function TradesTable({ trades }: { trades: Trade[] }) {
       <caption className="sr-only">Paper trades</caption>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead className={TH}>Time</TableHead>
+          <TableHead className={`max-sm:hidden ${TH}`}>Time</TableHead>
           <TableHead className={TH}>Token</TableHead>
           <TableHead className={TH}>Side</TableHead>
           <TableHead className={TH}>Reason</TableHead>
-          <TableHead className={`${TH} text-right`}>Price</TableHead>
-          <TableHead className={`${TH} text-right`}>Notional</TableHead>
-          <TableHead className={`${TH} text-right`}>Fee</TableHead>
-          <TableHead className={`${TH} text-right`}>Slippage</TableHead>
+          <TableHead className={`max-sm:hidden ${TH} text-right`}>Price</TableHead>
+          <TableHead className={`max-sm:hidden ${TH} text-right`}>Notional</TableHead>
+          <TableHead className={`max-sm:hidden ${TH} text-right`}>Fee</TableHead>
+          <TableHead className={`max-sm:hidden ${TH} text-right`}>Slippage</TableHead>
           <TableHead className={`${TH} text-right`}>Realized</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {trades.map((trade) => (
           <TableRow key={trade.id}>
-            <TableCell className="text-xs whitespace-nowrap text-muted-foreground">{time(trade.executed_at)}</TableCell>
+            <TableCell className="max-sm:hidden text-xs whitespace-nowrap text-muted-foreground">{time(trade.executed_at)}</TableCell>
             <TableCell>
               <TokenCell mint={trade.mint} symbol={trade.symbol} />
             </TableCell>
@@ -271,10 +271,10 @@ export function TradesTable({ trades }: { trades: Trade[] }) {
               <SideChip side={trade.side} />
             </TableCell>
             <TableCell className="text-xs">{trade.reason.replaceAll("_", " ")}</TableCell>
-            <TableCell className="text-right font-mono tabular-nums">{price(trade.price)}</TableCell>
-            <TableCell className="text-right font-mono tabular-nums">{usd(trade.notional_usd)}</TableCell>
-            <TableCell className="text-right font-mono tabular-nums">{usd(trade.fee_usd, 3)}</TableCell>
-            <TableCell className="text-right font-mono tabular-nums">{usd(trade.slippage_usd, 3)}</TableCell>
+            <TableCell className="max-sm:hidden text-right font-mono tabular-nums">{price(trade.price)}</TableCell>
+            <TableCell className="max-sm:hidden text-right font-mono tabular-nums">{usd(trade.notional_usd)}</TableCell>
+            <TableCell className="max-sm:hidden text-right font-mono tabular-nums">{usd(trade.fee_usd, 3)}</TableCell>
+            <TableCell className="max-sm:hidden text-right font-mono tabular-nums">{usd(trade.slippage_usd, 3)}</TableCell>
             <TableCell className="text-right">
               {trade.realized_pnl_usd === null ? EMPTY : <Pnl value={trade.realized_pnl_usd}>{signedUsd(trade.realized_pnl_usd)}</Pnl>}
             </TableCell>
@@ -307,10 +307,10 @@ export function SignalsTable({ signals, compact = false }: { signals: SignalRow[
           <TableHead className={TH}>Token</TableHead>
           <TableHead className={TH}>Decision</TableHead>
           <TableHead className={TH}>Score</TableHead>
-          <TableHead className={`${TH} text-right`}>Confidence</TableHead>
-          {compact ? null : <TableHead className={TH}>Safety</TableHead>}
-          {compact ? null : <TableHead className={TH}>Why</TableHead>}
-          <TableHead className={TH}>Age</TableHead>
+          <TableHead className={`max-sm:hidden ${TH} text-right`}>Confidence</TableHead>
+          {compact ? null : <TableHead className={`max-sm:hidden ${TH}`}>Safety</TableHead>}
+          {compact ? null : <TableHead className={`max-sm:hidden ${TH}`}>Why</TableHead>}
+          <TableHead className={`max-sm:hidden ${TH}`}>Age</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -327,14 +327,14 @@ export function SignalsTable({ signals, compact = false }: { signals: SignalRow[
               <TableCell>
                 <Meter value={signal.scores.score} label={`Score for ${signal.symbol ?? "token"}`} />
               </TableCell>
-              <TableCell className="text-right font-mono tabular-nums">{pct(signal.scores.confidence, 0)}</TableCell>
+              <TableCell className="max-sm:hidden text-right font-mono tabular-nums">{pct(signal.scores.confidence, 0)}</TableCell>
               {compact ? null : (
-                <TableCell>
+                <TableCell className="max-sm:hidden">
                   <Meter value={safety} good={55} warn={40} label={`Safety for ${signal.symbol ?? "token"}`} />
                 </TableCell>
               )}
               {compact ? null : (
-                <TableCell className="max-w-md min-w-56 whitespace-normal text-xs">
+                <TableCell className="max-sm:hidden max-w-md min-w-56 whitespace-normal text-xs">
                   <p>{(signal.scores.reasons ?? []).join("; ") || "no reason stored"}</p>
                   <button
                     type="button"
@@ -362,7 +362,7 @@ export function SignalsTable({ signals, compact = false }: { signals: SignalRow[
                   ) : null}
                 </TableCell>
               )}
-              <TableCell className="text-xs whitespace-nowrap text-muted-foreground">{ago(signal.created_at)}</TableCell>
+              <TableCell className="max-sm:hidden text-xs whitespace-nowrap text-muted-foreground">{ago(signal.created_at)}</TableCell>
             </TableRow>
           );
         })}

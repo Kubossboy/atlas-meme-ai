@@ -451,9 +451,12 @@ export function Shell({ children }: { children: ReactNode }) {
           ) : null}
           {cloudMode ? (
             <p className="border-b border-border bg-surface-2 px-4 py-2 text-xs text-muted-foreground lg:px-8">
-              Shared paper account on Cloudflare: the bot runs every minute, also when nobody has the page open, and everyone
-              sees the same account. {owner ? "You are signed in as the owner." : "Only the owner can change settings."} Paper
-              only; nothing is ever signed or sent.
+              <span className="sm:hidden">Shared paper account · runs 24/7 · {owner ? "owner" : "view only"} · nothing is signed or sent</span>
+              <span className="max-sm:hidden">
+                Shared paper account on Cloudflare: the bot runs every minute, also when nobody has the page open, and everyone
+                sees the same account. {owner ? "You are signed in as the owner." : "Only the owner can change settings."} Paper
+                only; nothing is ever signed or sent.
+              </span>
             </p>
           ) : null}
           <main className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 pt-6 pb-28 lg:px-8 lg:pb-10">{children}</main>
