@@ -1,0 +1,33 @@
+# Public HTTPS with Caddy on the host (alternative to Cloudflare Tunnel).
+# Copy to /etc/caddy/Caddyfile, replace atlas.example.com with your domain,
+# then `systemctl reload caddy`. Caddy obtains and renews the certificate.
+#
+# Everything goes to the stack's single entry point (service "proxy",
+# deploy/Caddyfile.local), which splits dashboard and API on one origin.
+# In .env set:
+#   COOKIE_SECURE=true
+#   CORS_ORIGINS=https://atlas.example.com
+#   NEXT_PUBLIC_API_URL=        (empty: same origin)
+#   NEXT_PUBLIC_WS_URL=         (empty: same origin)
+
+atlas.example.com {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	# Caddy forwards WebSocket upgrades (/api/v1/ws) automatically.
+	reverse_proxy 127.0.0.1:8080
+
+	log {
+		output file /var/log/caddy/atlas-access.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+	}
+}

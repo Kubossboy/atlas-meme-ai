@@ -3,6 +3,7 @@ import json
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from app.api.dashboard import router as dashboard_router
 from app.api.v1 import router as v1_router
 from app.config import get_settings
 from app.health import build_health
@@ -12,6 +13,7 @@ from app.safety import contains_secret_material
 router = APIRouter()
 log = get_logger("atlas.api")
 router.include_router(v1_router)
+router.include_router(dashboard_router)
 
 
 @router.get("/health")

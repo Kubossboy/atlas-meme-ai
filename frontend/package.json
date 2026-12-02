@@ -6,12 +6,14 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "e2e": "node --test --test-reporter=spec e2e/dashboard.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "geist": "1.9.2",
     "lightweight-charts": "^5.3.0",
     "lucide-react": "^1.84.0",
     "next": "16.4.6",
@@ -27,6 +29,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "playwright": "1.63.0",
     "tailwindcss": "4.3.3",
     "typescript": "^5"
   }

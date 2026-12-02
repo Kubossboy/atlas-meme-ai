@@ -1,0 +1,93 @@
+name: cloud
+
+# Deploys the shared dashboard and paper engine to Cloudflare Workers (free
+# plan): the Worker in cloud/ serves the static dashboard built in cloud mode
+# and runs the engine every minute in a Durable Object.
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions):
+#   CLOUDFLARE_API_TOKEN   token from the "Edit Cloudflare Workers" template
+#   CLOUDFLARE_ACCOUNT_ID  Cloudflare account ID
+#   ATLAS_ADMIN_PASSWORD   optional; owner sign-in password, at least 12 characters
+#   HELIUS_API_KEY         optional; the owner can also set it in Settings
+# Without the Cloudflare secrets the job only builds and tests. Secrets left
+# unset keep the values already stored on Cloudflare.
+
+on:
+  push:
+    branches: [main, phase-4-paper-trading]
+    paths: ["frontend/**", "cloud/**", ".github/workflows/cloud.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            cloud/package-lock.json
+      - name: Test the engine
+        run: node --test frontend/lib/local/engine.test.mjs frontend/lib/local/wallets.test.mjs frontend/lib/local/learning.test.mjs frontend/lib/local/data.test.mjs frontend/lib/local/dataset.test.mjs frontend/lib/local/model.test.mjs frontend/lib/local/usage.test.mjs
+      - name: Build the dashboard in cloud mode
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_ATLAS_MODE: cloud
+          NEXT_PUBLIC_API_URL: ""
+          NEXT_PUBLIC_WS_URL: ""
+        run: |
+          npm ci
+          npx next build
+      - name: Embed the dashboard and typecheck the Worker
+        working-directory: cloud
+        run: |
+          npm ci
+          node scripts/embed-assets.mjs
+          npx tsc --noEmit
+      - name: Explain missing secrets
+        if: env.HAS_CLOUDFLARE != 'true'
+        run: echo "::notice::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set, so the Worker was built but not deployed. See docs/FREE_HOSTING.md."
+      - name: Deploy to Cloudflare
+        if: env.HAS_CLOUDFLARE == 'true'
+        working-directory: cloud
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ATLAS_ADMIN_PASSWORD: ${{ secrets.ATLAS_ADMIN_PASSWORD }}
+          HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ATLAS_ADMIN_PASSWORD" ] && [ "${#ATLAS_ADMIN_PASSWORD}" -lt 12 ]; then
+            echo "::error::ATLAS_ADMIN_PASSWORD must be at least 12 characters long."
+            exit 1
+          fi
+          umask 077
+          secrets_file="$RUNNER_TEMP/atlas-secrets.json"
+          python3 -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("ATLAS_ADMIN_PASSWORD", "HELIUS_API_KEY") if os.environ.get(k)}))' > "$secrets_file"
+          npx wrangler deploy --secrets-file "$secrets_file" | tee "$RUNNER_TEMP/deploy.log"
+          rm -f "$secrets_file"
+          url=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' "$RUNNER_TEMP/deploy.log" | head -1 || true)
+          echo "### ATLAS is live" >> "$GITHUB_STEP_SUMMARY"
+          echo "${url:-See the Cloudflare dashboard, Workers & Pages, atlas-meme-ai.}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check the deployed engine
+        if: env.HAS_CLOUDFLARE == 'true'
+        run: |
+          url=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' "$RUNNER_TEMP/deploy.log" | head -1 || true)
+          if [ -z "$url" ]; then echo "No workers.dev URL in the deploy output; skipping the check."; exit 0; fi
+          for i in $(seq 1 12); do
+            if curl -fsS "$url/health"; then echo; exit 0; fi
+            sleep 5
+          done
+          echo "::warning::$url/health did not answer yet."

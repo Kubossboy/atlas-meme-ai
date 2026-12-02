@@ -123,3 +123,19 @@ def clear_session_cookie(response: Response, settings: Settings) -> None:
         secure=settings.cookie_secure,
         samesite=settings.cookie_samesite,
     )
+
+
+def origin_allowed(origin: str | None, host: str | None, settings: Settings) -> bool:
+    """A browser Origin is allowed when it is configured, or when it is the same
+    site the request was sent to (dashboard and API behind one proxy or tunnel).
+    A cross-site page cannot forge either header in a browser."""
+    if not origin:
+        return True
+    if origin in settings.cors_origin_list:
+        return True
+    if not host:
+        return False
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(origin)
+    return parts.scheme in {"http", "https"} and parts.netloc.lower() == host.strip().lower()

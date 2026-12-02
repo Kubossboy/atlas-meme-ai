@@ -6,3 +6,6 @@ __pycache__/
 .coverage
 .mypy_cache/
 dump.rdb
+
+# Celery beat local schedule
+celerybeat-schedule*

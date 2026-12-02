@@ -57,7 +57,7 @@ async def client():
             async with app.state.session_factory() as session:
                 await session.execute(
                     text(
-                        "TRUNCATE TABLE signal_evidence, trading_signals, paper_trades, "
+                        "TRUNCATE TABLE paper_ledger_entries, signal_evidence, trading_signals, paper_trades, "
                         "paper_orders, paper_positions, strategy_versions, trading_strategies, "
                         "social_calls, social_posts, social_performance, tracked_social_accounts, "
                         "liquidity_snapshots, token_snapshots, market_events, tokens, "

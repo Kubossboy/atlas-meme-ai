@@ -15,9 +15,9 @@ class PaperExecutionGateway:
             "mode": self.mode,
             "live_submission": "disabled",
             "signing": "disabled",
-            "paper_ledger": "not_implemented",
+            "paper_ledger": "active",
             "detail": (
-                "Paper ledger is not implemented/unavailable. "
+                "Paper ledger is active. Fills are simulated from stored observations. "
                 "Live order submission and transaction signing are forbidden."
             ),
         }

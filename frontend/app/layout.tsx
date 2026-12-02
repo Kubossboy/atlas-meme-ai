@@ -1,31 +1,32 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+// Fonts ship with the app (geist package), so builds need no Google Fonts access.
+import { GeistMono } from "geist/font/mono";
+import { GeistSans } from "geist/font/sans";
+
+import { Shell } from "@/components/atlas/shell";
 import "./globals.css";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const metadata: Metadata = {
   title: "ATLAS MEME AI",
-  description:
-    "Private paper-only console for ATLAS MEME AI. Phase 1 shows backend health and does not trade.",
+  description: "Private paper-only console for ATLAS MEME AI. It never signs or submits a real transaction.",
   robots: { index: false, follow: false },
+  applicationName: "ATLAS MEME AI",
+  appleWebApp: { capable: true, title: "ATLAS", statusBarStyle: "black" },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#1b1d22",
+  colorScheme: "dark",
+  width: "device-width",
+  initialScale: 1,
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html lang="en" className={`dark ${GeistSans.variable} ${GeistMono.variable} h-full antialiased`}>
+      <body className="min-h-full bg-background">
+        <Shell>{children}</Shell>
+      </body>
     </html>
   );
 }

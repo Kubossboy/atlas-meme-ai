@@ -7,8 +7,9 @@ RUN npm ci
 
 COPY . .
 
-ARG NEXT_PUBLIC_API_URL=http://127.0.0.1:8741
-ARG NEXT_PUBLIC_WS_URL=ws://127.0.0.1:8741/api/v1/ws
+# Empty: call the API on the same origin (proxy or tunnel). See .env.example.
+ARG NEXT_PUBLIC_API_URL=
+ARG NEXT_PUBLIC_WS_URL=
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL
 

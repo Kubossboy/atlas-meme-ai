@@ -1,15 +1,26 @@
 name: atlas-meme-ai
 
+# Every published port binds to 127.0.0.1 by default. Docker publishes ports
+# around host firewalls (ufw), so a 0.0.0.0 binding would expose Postgres and
+# Redis to the internet on a VPS. Put Caddy (deploy/Caddyfile) in front of the
+# API and dashboard for remote access. See docs/DEPLOYMENT.md.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   postgres:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: atlas
-      POSTGRES_PASSWORD: atlas
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-atlas}
       POSTGRES_DB: atlas
     restart: unless-stopped
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,25 +28,44 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    stop_grace_period: 30s
+    logging: *logging
 
   redis:
     image: redis:7-alpine
+    # Broker, heartbeat, and rate-limit counters only. The ledger is in Postgres.
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 20
+    logging: *logging
 
   backend:
     build: ./backend
+    # Host networking: the original build host had no outbound route from the
+    # Docker bridge. The API still listens on API_BIND_HOST only.
     network_mode: host
+    command:
+      [
+        "uvicorn",
+        "app.main:app",
+        "--host",
+        "${API_BIND_HOST:-127.0.0.1}",
+        "--port",
+        "8741",
+        "--proxy-headers",
+        "--forwarded-allow-ips",
+        "127.0.0.1",
+      ]
     environment: &backend_env
       ATLAS_ENV: ${ATLAS_ENV:-development}
       EXECUTION_MODE: paper
-      DATABASE_URL: postgresql+psycopg://atlas:atlas@127.0.0.1:5432/atlas
+      DATABASE_URL: postgresql+psycopg://atlas:${POSTGRES_PASSWORD:-atlas}@127.0.0.1:5432/atlas
       REDIS_URL: redis://127.0.0.1:6379/0
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-atlas}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-atlas-local-dev}
@@ -44,6 +74,7 @@ services:
       COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:43123,http://127.0.0.1:43123}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-120}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-https://api.mainnet-beta.solana.com}
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
       BIRDEYE_API_KEY: ${BIRDEYE_API_KEY:-}
@@ -64,12 +95,14 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8741/health')",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8741/health', timeout=4)",
         ]
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 20s
+    stop_grace_period: 20s
+    logging: *logging
 
   worker:
     build: ./backend
@@ -83,12 +116,19 @@ services:
         "app.workers.celery_app:celery_app",
         "worker",
         "--beat",
+        "--concurrency=2",
+        "--schedule=/tmp/celerybeat-schedule",
         "--loglevel=INFO",
       ]
     restart: unless-stopped
     network_mode: host
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
+        condition: service_healthy
+      # The API applies migrations before the worker touches the schema.
+      backend:
         condition: service_healthy
     healthcheck:
       test:
@@ -101,20 +141,86 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 20s
+      start_period: 30s
+    # Celery finishes the running task (a paper cycle) on SIGTERM.
+    stop_grace_period: 60s
+    logging: *logging
 
   frontend:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_API_URL: http://127.0.0.1:8741
-        NEXT_PUBLIC_WS_URL: ws://127.0.0.1:8741/api/v1/ws
+        # Empty means same origin: open the dashboard through the proxy
+        # (http://127.0.0.1:8080) or a Cloudflare Tunnel; the address can change
+        # without a rebuild. Set full URLs only for a split setup.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL-}
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL-}
     restart: unless-stopped
     ports:
-      - "43123:43123"
+      - "${DASHBOARD_BIND_HOST:-127.0.0.1}:43123:43123"
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:43123/"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 15s
+    logging: *logging
+
+  proxy:
+    # One origin for dashboard + API: http://127.0.0.1:8080 (PROXY_BIND_HOST).
+    image: caddy:2.10.2-alpine
+    network_mode: host
+    environment:
+      PROXY_BIND_HOST: ${PROXY_BIND_HOST:-127.0.0.1}
+    volumes:
+      - ./deploy/Caddyfile.local:/etc/caddy/Caddyfile:ro
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+    logging: *logging
+
+  # Free public HTTPS address without a domain or open ports:
+  #   docker compose --profile quick-tunnel up -d
+  #   docker compose logs tunnel-quick | grep trycloudflare.com
+  # The address changes whenever this container restarts.
+  tunnel-quick:
+    image: cloudflare/cloudflared:2025.11.1
+    profiles: ["quick-tunnel"]
+    network_mode: host
+    command: ["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8080"]
+    restart: unless-stopped
+    depends_on:
+      proxy:
+        condition: service_healthy
+    logging: *logging
+
+  # Permanent address on your own domain (free Cloudflare account):
+  # create a tunnel in Cloudflare Zero Trust, route your hostname to
+  # http://127.0.0.1:8080, put its token in CLOUDFLARE_TUNNEL_TOKEN, then
+  #   docker compose --profile tunnel up -d
+  tunnel:
+    image: cloudflare/cloudflared:2025.11.1
+    profiles: ["tunnel"]
+    network_mode: host
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN-}
+    restart: unless-stopped
+    depends_on:
+      proxy:
+        condition: service_healthy
+    logging: *logging
 
 volumes:
   pgdata:

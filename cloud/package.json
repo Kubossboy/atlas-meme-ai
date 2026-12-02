@@ -1,0 +1,17 @@
+{
+  "name": "atlas-cloud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "embed": "node scripts/embed-assets.mjs",
+    "dev": "node scripts/embed-assets.mjs && wrangler dev",
+    "deploy": "node scripts/embed-assets.mjs && wrangler deploy",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261113.1",
+    "typescript": "5.9.3",
+    "wrangler": "4.162.0"
+  }
+}

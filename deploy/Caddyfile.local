@@ -1,0 +1,34 @@
+# Single entry point inside the Compose stack (service "proxy").
+# Dashboard and API share one origin, which a Cloudflare Tunnel, a phone on
+# the LAN, or the host browser can use: http://127.0.0.1:8080
+#
+# Plain HTTP on the host only. TLS comes from Cloudflare (tunnel) or from the
+# public Caddyfile (deploy/Caddyfile) when you run Caddy on the host instead.
+{
+	auto_https off
+	admin off
+	servers {
+		# Pass the real client address from cloudflared (on 127.0.0.1) to the API.
+		trusted_proxies static 127.0.0.1/32
+	}
+}
+
+:8080 {
+	bind {$PROXY_BIND_HOST:127.0.0.1}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	@api path /api/* /health /docs /openapi.json
+	handle @api {
+		reverse_proxy 127.0.0.1:8741
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:43123
+	}
+}

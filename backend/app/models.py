@@ -6,6 +6,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Integer,
     Numeric,
     String,
     Text,
@@ -228,17 +229,31 @@ class SignalEvidence(Base):
     created_at: Mapped[datetime] = _ts()
 
 
+MONEY = Numeric(38, 18)
+
+
 class PaperOrder(Base):
     __tablename__ = "paper_orders"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id"), nullable=False)
     strategy_version_id: Mapped[int | None] = mapped_column(ForeignKey("strategy_versions.id"))
+    signal_id: Mapped[int | None] = mapped_column(ForeignKey("trading_signals.id"))
+    position_id: Mapped[int | None] = mapped_column(ForeignKey("paper_positions.id"))
     side: Mapped[str] = mapped_column(String(8), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False, default="entry")
     idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    requested_notional_usd: Mapped[Decimal | None] = mapped_column(MONEY)
+    filled_quantity: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal(0))
+    average_price: Mapped[Decimal | None] = mapped_column(MONEY)
+    quote_price: Mapped[Decimal | None] = mapped_column(MONEY)
+    quote_age_seconds: Mapped[Decimal | None] = mapped_column(Numeric(20, 3))
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = _ts()
+    updated_at: Mapped[datetime] = _ts()
 
 
 class PaperPosition(Base):
@@ -246,8 +261,24 @@ class PaperPosition(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id"), nullable=False)
+    signal_id: Mapped[int | None] = mapped_column(ForeignKey("trading_signals.id"))
     status: Mapped[str] = mapped_column(String(32), nullable=False)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    initial_quantity: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal(0))
+    entry_price: Mapped[Decimal | None] = mapped_column(MONEY)
+    cost_basis_usd: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal(0))
+    realized_pnl_usd: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal(0))
+    fees_usd: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal(0))
+    slippage_usd: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal(0))
+    stop_price: Mapped[Decimal | None] = mapped_column(MONEY)
+    take_profit_price: Mapped[Decimal | None] = mapped_column(MONEY)
+    partial_take_profit_price: Mapped[Decimal | None] = mapped_column(MONEY)
+    trailing_stop_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 6))
+    high_water_price: Mapped[Decimal | None] = mapped_column(MONEY)
+    partial_taken: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_price: Mapped[Decimal | None] = mapped_column(MONEY)
+    last_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_reason: Mapped[str | None] = mapped_column(String(32))
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _ts()
@@ -260,10 +291,30 @@ class PaperTrade(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("paper_orders.id"), nullable=False)
     position_id: Mapped[int] = mapped_column(ForeignKey("paper_positions.id"), nullable=False)
-    price: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    fee: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False, default=0)
+    side: Mapped[str] = mapped_column(String(8), nullable=False, default="buy")
+    price: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    notional_usd: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal(0))
+    fee: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal(0))
+    slippage_usd: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal(0))
+    fee_breakdown: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    realized_pnl_usd: Mapped[Decimal | None] = mapped_column(MONEY)
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _ts()
+
+
+class PaperLedgerEntry(Base):
+    """Cash movements. Cash is the sum of `amount`."""
+
+    __tablename__ = "paper_ledger_entries"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    entry_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("paper_orders.id"))
+    trade_id: Mapped[int | None] = mapped_column(ForeignKey("paper_trades.id"))
+    detail: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = _ts()
 
 
@@ -271,8 +322,18 @@ class PortfolioSnapshot(Base):
     __tablename__ = "portfolio_snapshots"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    cash: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
-    equity: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    cash: Mapped[Decimal | None] = mapped_column(MONEY)
+    equity: Mapped[Decimal | None] = mapped_column(MONEY)
+    positions_value: Mapped[Decimal | None] = mapped_column(MONEY)
+    realized_pnl: Mapped[Decimal | None] = mapped_column(MONEY)
+    unrealized_pnl: Mapped[Decimal | None] = mapped_column(MONEY)
+    fees: Mapped[Decimal | None] = mapped_column(MONEY)
+    slippage: Mapped[Decimal | None] = mapped_column(MONEY)
+    exposure: Mapped[Decimal | None] = mapped_column(MONEY)
+    daily_pnl: Mapped[Decimal | None] = mapped_column(MONEY)
+    drawdown_pct: Mapped[Decimal | None] = mapped_column(MONEY)
+    open_positions: Mapped[int | None] = mapped_column(Integer)
+    detail: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _ts()
 
@@ -282,7 +343,10 @@ class RiskEvent(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     signal_id: Mapped[int | None] = mapped_column(ForeignKey("trading_signals.id"))
+    token_id: Mapped[int | None] = mapped_column(ForeignKey("tokens.id"))
+    kind: Mapped[str] = mapped_column(String(64), nullable=False, default="entry_refused")
     reason: Mapped[str] = mapped_column(Text, nullable=False)
+    detail: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = _ts()
 
 
