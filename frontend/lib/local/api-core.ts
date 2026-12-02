@@ -4,6 +4,9 @@
 // (X, Birdeye) answer "unavailable" like the backend does without credentials.
 // Nothing here can sign or submit a transaction.
 
+import { fetchCandles } from "./candles.js";
+import { fetchTokenInfo } from "./tokeninfo.js";
+import { count, heliusPassBudget, usageReport } from "./usage.js";
 import { DEFAULTS, WEIGHTS, closePosition, portfolio, replayCash, validateConfig } from "./engine.js";
 import {
   EVALUATE_EVERY_MS,
@@ -32,6 +35,8 @@ export type ApiContext = {
   pollWalletsSoon(): void;
   runnerStatus(): { busy: boolean; lastRunAt: number | null; lastError: string | null };
   heliusConfigured: boolean;
+  /** The Helius key for read-only lookups (top holders); empty when none is set. */
+  heliusKey?: () => string | Promise<string>;
   emit(...channels: string[]): void;
 };
 
@@ -47,6 +52,10 @@ export class LocalApiError extends Error {
 type Any = any;
 
 const SERVER_ONLY = "needs the full server version (see docs/FREE_HOSTING.md)";
+/** Candle responses and pool lookups, shared across requests in this process. */
+const CANDLE_CACHE: Any = {};
+const TOKEN_INFO_CACHE: Any = {};
+
 const STRATEGY_NAME = "browser-multi-factor";
 const str = (x: unknown) => (x == null || (typeof x === "number" && !Number.isFinite(x)) ? null : String(x));
 const iso = (ms: unknown) => (typeof ms === "number" ? new Date(ms).toISOString() : null);
@@ -364,6 +373,97 @@ export async function handleApi(ctx: ApiContext, method: string, path: string, b
     }));
     return page(items, url, "portfolio snapshots", "no portfolio snapshot yet");
   }
+  const candleMatch = p.match(/^\/positions\/(\d+)\/candles$/);
+  if (candleMatch && m === "GET") {
+    const position = (s.positions as Any[]).find((x) => x.id === Number(candleMatch[1]));
+    if (!position) throw new LocalApiError(404, "position not found");
+    const token = (s.lastTokens as Any[] | undefined)?.find((t) => t.mint === position.mint) ?? s.marketCache?.rows?.[position.mint] ?? null;
+    try {
+      const result = await fetchCandles(position.mint, {
+        pairUrl: token?.pairUrl ?? null,
+        timeframe: url.searchParams.get("tf") ?? "5m",
+        from: position.openedAt,
+        to: position.closedAt ?? null,
+        cache: CANDLE_CACHE,
+      });
+      return { ...result, source: "GeckoTerminal" };
+    } catch (error) {
+      throw new LocalApiError(502, `Candles unavailable: ${error instanceof Error ? error.message : "request failed"}`);
+    }
+  }
+
+  if (p === "/usage" && m === "GET") {
+    if (!s.usage) return { available: false, detail: "The usage meter runs in the Cloudflare deployment only." };
+    return { available: true, ...usageReport(s.usage) };
+  }
+
+  const infoMatch = p.match(/^\/token-info\/([1-9A-HJ-NP-Za-km-z]{32,44})$/);
+  if (infoMatch && m === "GET") {
+    const mint = infoMatch[1];
+    // Reads are public, so the owner's Helius key is used only for tokens the bot knows.
+    const known =
+      (s.positions as Any[]).some((x) => x.mint === mint) || ((s.lastTokens as Any[] | undefined) ?? []).some((t) => t.mint === mint);
+    const key = known && ctx.heliusKey ? await ctx.heliusKey() : "";
+    const spendHelius = (n: number) => {
+      if (!s.usage) return true;
+      if (heliusPassBudget(s.usage, Date.now(), 20) < n) return false;
+      count(s.usage, "heliusCredits", n);
+      return true;
+    };
+    const info = (await fetchTokenInfo(mint, { heliusKey: key, cache: TOKEN_INFO_CACHE, spendHelius: spendHelius as Any })) as Any;
+    if (!known && !info.top_holders) info.sources = { ...info.sources, helius: "unavailable: only for tokens the bot tracks" };
+    return info;
+  }
+
+  const positionMatch = p.match(/^\/positions\/(\d+)$/);
+  if (positionMatch && m === "GET") {
+    const id = Number(positionMatch[1]);
+    const position = (s.positions as Any[]).find((x) => x.id === id);
+    if (!position) throw new LocalApiError(404, "position not found");
+    const token = (s.lastTokens as Any[] | undefined)?.find((t) => t.mint === position.mint) ?? s.marketCache?.rows?.[position.mint] ?? null;
+    const signal = (s.lastSignals as Any[] | undefined)?.find((x) => x.mint === position.mint) ?? null;
+    return {
+      ...positionRow(s, position),
+      score: position.score ?? null,
+      entry_confidence: position.entryConfidence ?? null,
+      entry_safety: position.entrySafety ?? null,
+      entry_model_p: position.entryModelP ?? null,
+      entry_factors: position.entryFactors ?? {},
+      entry_reasons: position.entryReasons ?? [],
+      entry_cost_usd: str(position.entryCost),
+      // older positions have no recorded path: fall back to their fills
+      path: (position.path?.length
+        ? position.path
+        : (s.trades as Any[])
+            .filter((t) => t.positionId === id && t.price > 0)
+            .map((t) => [Math.floor(t.at / 1000), t.price])
+            .sort((a: number[], b: number[]) => a[0] - b[0])
+      )
+        .map(([t, price]: [number, number]) => ({ time: t, price }))
+        .reduce((out: Any[], point: Any, i: number, all: Any[]) => {
+          // start the line at the entry when recording began later
+          const opened = Math.floor((position.openedAt ?? 0) / 1000);
+          if (i === 0 && position.entryPrice > 0 && opened && all[0].time - opened > 30) out.push({ time: opened, price: position.entryPrice });
+          out.push(point);
+          return out;
+        }, []),
+      fills: (s.trades as Any[])
+        .filter((t) => t.positionId === id)
+        .map((t) => ({ id: t.id, side: t.side, reason: t.reason, price: str(t.price), quantity: str(t.quantity), notional_usd: str(t.notional), fee_usd: str(t.fee), realized_usd: str(t.realized ?? null), executed_at: iso(t.at) })),
+      token: token
+        ? {
+            pair_url: token.pairUrl ?? null,
+            liquidity_usd: str(token.liquidityUsd),
+            volume_h24: str(token.volume24h),
+            price_change_h24: str(token.priceChange24h),
+            price_change_h1: str(token.priceChange1h ?? null),
+            market_cap: str(token.marketCap),
+          }
+        : null,
+      signal_now: signal ? { action: signal.action, score: signal.score, reasons: signal.reasons ?? [] } : null,
+    };
+  }
+
   if (p === "/positions") {
     const status = url.searchParams.get("status") ?? "open";
     if (!["open", "closed", "all"].includes(status)) throw new LocalApiError(422, "status must be open, closed, or all");

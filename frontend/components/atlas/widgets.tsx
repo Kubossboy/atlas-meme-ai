@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useState } from "react";
+
+import { PositionDetail } from "@/components/atlas/position-detail";
 import { ChevronDown, Pause, Play, Square } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -119,6 +121,7 @@ export function PositionsTable({
 }) {
   const [pending, setPending] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Position | null>(null);
 
   async function close(position: Position) {
     if (!window.confirm(`Close the paper position in ${position.symbol ?? short(position.mint)} at the simulated sell price?`)) {
@@ -144,7 +147,16 @@ export function PositionsTable({
 
   const closeButton = (position: Position) =>
     closed || !onChange ? null : (
-      <Button type="button" size="sm" variant="outline" disabled={pending === position.id} onClick={() => void close(position)}>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={pending === position.id}
+        onClick={(event) => {
+          event.stopPropagation();
+          void close(position);
+        }}
+      >
         {pending === position.id ? "Closing" : "Close"}
       </Button>
     );
@@ -152,13 +164,22 @@ export function PositionsTable({
   return (
     <div className="flex flex-col gap-3">
       {message ? <Notice tone="error">{message}</Notice> : null}
+      {selected ? <PositionDetail id={selected.id} symbol={selected.symbol} onClose={() => setSelected(null)} /> : null}
 
-      {/* Phones: one card per position */}
+      {/* Phones: one card per position; tap for the chart and details */}
       <ul className="flex flex-col gap-2 md:hidden">
         {positions.map((position) => {
           const pnl = closed ? position.realized_pnl_usd : position.unrealized_pnl_usd;
           return (
-            <li key={position.id} className="flex flex-col gap-3 rounded-xl border border-border bg-surface-2 p-3">
+            <li
+              key={position.id}
+              className="flex cursor-pointer flex-col gap-3 rounded-xl border border-border bg-surface-2 p-3 active:bg-muted/40"
+              role="button"
+              tabIndex={0}
+              aria-label={`Details of ${position.symbol ?? "position"}`}
+              onClick={() => setSelected(position)}
+              onKeyDown={(event) => (event.key === "Enter" || event.key === " ") && setSelected(position)}
+            >
               <div className="flex items-center justify-between gap-2">
                 <TokenCell mint={position.mint} symbol={position.symbol} sub={closed ? position.exit_reason ?? undefined : `opened ${ago(position.opened_at)}`} />
                 <div className="flex flex-col items-end">
@@ -192,7 +213,7 @@ export function PositionsTable({
           </TableHeader>
           <TableBody>
             {positions.map((position) => (
-              <TableRow key={position.id}>
+              <TableRow key={position.id} className="cursor-pointer" onClick={() => setSelected(position)} title="Show chart and details">
                 <TableCell>
                   <TokenCell mint={position.mint} symbol={position.symbol} sub={`#${position.id}`} />
                 </TableCell>

@@ -152,13 +152,18 @@ export async function pollWallets(key, tracking, wallets, now = Date.now(), opti
   tracking.events ??= [];
   if (!key) {
     tracking.status = `unavailable: ${options.missingKeyDetail ?? "no Helius API key in Settings"}`;
-    return { polled: 0, added: 0 };
+    return { polled: 0, added: 0, requests: 0 };
   }
   if (!wallets.length) {
     tracking.status = "unavailable: no wallets in the watchlist";
-    return { polled: 0, added: 0 };
+    return { polled: 0, added: 0, requests: 0 };
   }
   let budget = options.maxRequests ?? Infinity;
+  if (budget < 2) {
+    tracking.status = "paused: today's Helius credit allowance is used up (free plan); polling resumes at 00:00 UTC";
+    return { polled: 0, added: 0, requests: 0 };
+  }
+  let requests = 0;
   const seen = new Set(tracking.events.map((e) => `${e.signature}:${e.mint}`));
   // Transactions the webhook already delivered are not fetched again.
   const delivered = new Set(tracking.hookSignatures ?? []);
@@ -173,6 +178,7 @@ export async function pollWallets(key, tracking, wallets, now = Date.now(), opti
       const params = { limit: SIGNATURES_PER_POLL, commitment: "confirmed" };
       if (cursor.lastSignature) params.until = cursor.lastSignature;
       budget -= 1;
+      requests += 1;
       const signatures = (await rpc(key, "getSignaturesForAddress", [wallet, params])) ?? [];
       // Oldest first, so running out of budget never skips a transaction.
       const ordered = [...signatures].reverse();
@@ -185,6 +191,7 @@ export async function pollWallets(key, tracking, wallets, now = Date.now(), opti
             break;
           }
           budget -= 1;
+          requests += 1;
           let tx = null;
           try {
             tx = await rpc(key, "getTransaction", [
@@ -219,7 +226,7 @@ export async function pollWallets(key, tracking, wallets, now = Date.now(), opti
   if (tracking.events.length > MAX_EVENTS) tracking.events.length = MAX_EVENTS;
   tracking.status = failure ? `unavailable: ${failure}` : `live (${wallets.length} wallets)`;
   tracking.checkedAt = now;
-  return { polled, added };
+  return { polled, added, requests };
 }
 
 /** True while Helius webhook deliveries arrive (polling then slows to a backstop). */

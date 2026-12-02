@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, cloudMode } from "@/lib/api";
 import { useSession } from "@/components/atlas/session";
 
 export type Resource<T> = {
@@ -18,7 +18,14 @@ export type Resource<T> = {
  */
 export type Channel = "tokens" | "wallets" | "social" | "signals" | "paper_trades" | "portfolio";
 
-export function useApi<T>(path: string | null, intervalMs = 5000, channels: Channel[] = []): Resource<T> {
+/**
+ * The cloud engine changes state every 15 s at most, and the free plan counts
+ * each request, so cloud mode never polls faster than this.
+ */
+const CLOUD_MIN_INTERVAL_MS = 15000;
+
+export function useApi<T>(path: string | null, requestedMs = 5000, channels: Channel[] = []): Resource<T> {
+  const intervalMs = cloudMode && requestedMs > 0 ? Math.max(requestedMs, CLOUD_MIN_INTERVAL_MS) : requestedMs;
   const { signedOut } = useSession();
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,10 +67,16 @@ export function useApi<T>(path: string | null, intervalMs = 5000, channels: Chan
       }
     }
     void load();
-    const timer = intervalMs > 0 ? window.setInterval(() => void load(), intervalMs) : 0;
+    // A hidden tab (another app, a locked phone) does not poll; it refreshes when shown again.
+    const timer = intervalMs > 0 ? window.setInterval(() => document.hidden || void load(), intervalMs) : 0;
+    const onVisible = () => {
+      if (!document.hidden && intervalMs > 0) void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [path, intervalMs, tick]);
 

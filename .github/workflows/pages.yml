@@ -28,7 +28,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Test the browser engine
-        run: node --test frontend/lib/local/engine.test.mjs frontend/lib/local/wallets.test.mjs frontend/lib/local/learning.test.mjs frontend/lib/local/data.test.mjs frontend/lib/local/dataset.test.mjs frontend/lib/local/model.test.mjs
+        run: node --test frontend/lib/local/engine.test.mjs frontend/lib/local/wallets.test.mjs frontend/lib/local/learning.test.mjs frontend/lib/local/data.test.mjs frontend/lib/local/dataset.test.mjs frontend/lib/local/model.test.mjs frontend/lib/local/usage.test.mjs
       - name: Build static dashboard
         working-directory: frontend
         env:

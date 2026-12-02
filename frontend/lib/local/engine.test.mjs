@@ -269,3 +269,17 @@ test("timing filters hold buys that chase a spike or catch a dump", async () => 
   assert.equal(entryTimingProblem({ buys5m: 2, sells5m: 5 }), null, "too few trades to judge");
   assert.equal(entryTimingProblem({ priceChange5m: 3, priceChange1h: 20, buys5m: 40, sells5m: 30 }), null);
 });
+
+test("positions keep a thinned price path for the chart", async () => {
+  const { recordPath } = await import("./engine.js");
+  const p = { path: [[0, 1]] };
+  recordPath(p, 30e3, 2);
+  assert.equal(p.path.length, 1, "less than a minute apart is skipped");
+  recordPath(p, 30e3, 2, true);
+  assert.equal(p.path.length, 2, "a sale is always recorded");
+  for (let i = 2; i < 400; i++) recordPath(p, i * 60e3, i);
+  assert.ok(p.path.length <= 240);
+  assert.deepEqual(p.path[0], [0, 1], "the entry point stays");
+  assert.equal(p.path[p.path.length - 1][1], 399, "the latest point stays");
+  for (let i = 1; i < p.path.length; i++) assert.ok(p.path[i][0] > p.path[i - 1][0]);
+});

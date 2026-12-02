@@ -122,7 +122,7 @@ test("pollWallets records buys from Helius responses and moves the cursor", asyn
   try {
     const tracking = {};
     const result = await pollWallets("key", tracking, [WALLET], now);
-    assert.deepEqual(result, { polled: 1, added: 1 });
+    assert.deepEqual(result, { polled: 1, added: 1, requests: 2 });
     assert.equal(tracking.events[0].side, "buy");
     assert.equal(tracking.cursors[WALLET].lastSignature, "sigA");
     assert.match(tracking.status, /^live/);

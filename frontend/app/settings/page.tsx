@@ -502,6 +502,51 @@ type WebhookStatus = {
   last_error: string | null;
 };
 
+type UsageLimit = { id: string; label: string; period: "day" | "month"; used: number; projected: number; limit: number; budget?: number; allowance_today?: number };
+type Usage = { available: boolean; detail?: string; day: string; month: string; today: Record<string, number>; limits: UsageLimit[] };
+
+/** What the deployment spends against the Cloudflare and Helius free plans. */
+function FreePlanUsage() {
+  const usage = useApi<Usage>("/api/v1/usage", 60000);
+  return (
+    <Loaded resource={usage}>
+      {(u) =>
+        !u.available ? (
+          <p className="text-sm text-muted-foreground">{u.detail}</p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {u.limits.map((l) => {
+              const share = l.projected / l.limit;
+              const color = share >= 0.9 ? "var(--color-loss, #f85149)" : share >= 0.7 ? "#f0b429" : "var(--color-gain, #3fb950)";
+              return (
+                <div key={l.id} className="flex flex-col gap-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
+                    <span>{l.label}</span>
+                    <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                      {l.used.toLocaleString("en-US")} / {l.limit.toLocaleString("en-US")} a {l.period}
+                    </span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-surface-2" role="meter" aria-label={l.label} aria-valuemin={0} aria-valuemax={l.limit} aria-valuenow={l.used}>
+                    <div className="h-full rounded-full" style={{ width: `${Math.min(100, (l.used / l.limit) * 100)}%`, background: color }} />
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    On pace for {l.projected.toLocaleString("en-US")} this {l.period} ({Math.round(share * 100)}% of the free limit)
+                    {l.allowance_today != null ? `. The engine may spend ${l.allowance_today.toLocaleString("en-US")} today and stops at ${l.budget?.toLocaleString("en-US")} a month.` : "."}
+                  </span>
+                </div>
+              );
+            })}
+            <p className="text-xs text-muted-foreground">
+              Cloudflare limits reset at 00:00 UTC; Helius credits reset each month. Wallet polling, top holders and the webhook are paced so Helius
+              stays under budget. Static page loads and duration are not counted here.
+            </p>
+          </div>
+        )
+      }
+    </Loaded>
+  );
+}
+
 function InstantWallets() {
   const { owner, requestSignIn } = useSession();
   const [hook, setHook] = useState<WebhookStatus | null>(null);
@@ -724,6 +769,11 @@ export default function SettingsPage() {
       {cloudMode ? (
         <Section title="Instant wallet alerts">
           <InstantWallets />
+        </Section>
+      ) : null}
+      {cloudMode ? (
+        <Section title="Free plan usage">
+          <FreePlanUsage />
         </Section>
       ) : null}
       <div id="watchlist" className="scroll-mt-4">

@@ -25,6 +25,7 @@ import {
   verifySession,
 } from "./auth";
 import { serveAsset } from "./assets";
+import { count, heliusNearCap, newUsage, rollover } from "../../frontend/lib/local/usage.js";
 import { type WebhookRecord, createWebhook, deleteWebhook, updateWebhook } from "./helius-webhook";
 
 export interface Env {
@@ -83,6 +84,18 @@ export class AtlasEngine extends DurableObject<Env> {
   private chunk: { key: string; rows: Any[] } | null = null;
   private model: Any | null | undefined;
   private fullPassDue = false;
+  /** JSON of each state field as last written, so a pass writes only the fields that changed. */
+  private written: Map<string, string> | null = null;
+
+  /** Free-plan usage meter (lives in the state, so it survives restarts). */
+  private usage(s: Any): Any {
+    s.usage ??= newUsage();
+    return rollover(s.usage);
+  }
+
+  private wrote(rows: number): void {
+    if (this.state && rows > 0) count(this.usage(this.state), "rowsWritten", rows);
+  }
 
   /** Between full passes: fresh Jupiter prices for open positions, stop loss and take profit only. */
   private async fastExits(): Promise<void> {
@@ -100,7 +113,7 @@ export class AtlasEngine extends DurableObject<Env> {
         s,
         (mint: string) => ({ priceUsd: prices[mint] ?? null, liquidityUsd: rows[mint]?.liquidityUsd ?? null, ageSeconds: prices[mint] ? 0 : null }),
         now,
-        { quiet: true },
+        { quiet: true, path: true },
       );
       // Storage is written only when something was sold (the full pass saves marks every minute).
       if (exits.some((e: Any) => e.action !== "deferred" && e.action !== "rejected")) {
@@ -166,8 +179,10 @@ export class AtlasEngine extends DurableObject<Env> {
       for (const k of old) delete index[k];
       if (old.length) await this.ctx.storage.delete(old);
       await this.ctx.storage.put({ [key]: this.chunk.rows, [ML_INDEX]: index });
+      this.wrote(2 + old.length);
     }
     await this.ctx.storage.put(ML_PENDING, ds);
+    this.wrote(1);
   }
 
   private async datasetResponse(url: URL): Promise<Response> {
@@ -202,6 +217,7 @@ export class AtlasEngine extends DurableObject<Env> {
   private async load(): Promise<Any> {
     if (this.state) return this.state;
     const stored = await this.ctx.storage.list<unknown>({ prefix: STATE_PREFIX });
+    this.written = new Map([...stored].map(([key, value]) => [key, JSON.stringify(value)]));
     if (stored.size) {
       const s: Any = {};
       for (const [key, value] of stored) s[key.slice(STATE_PREFIX.length)] = value;
@@ -212,6 +228,7 @@ export class AtlasEngine extends DurableObject<Env> {
       s.status = "running"; // a fresh account trades on paper right away
       this.state = s;
     }
+    count(this.usage(this.state), "rowsRead", stored.size);
     return this.state;
   }
 
@@ -222,26 +239,52 @@ export class AtlasEngine extends DurableObject<Env> {
     if (Array.isArray(s.equityHistory) && s.equityHistory.length > 2000) {
       s.equityHistory = s.equityHistory.filter((_: unknown, i: number) => i % 2 === 0);
     }
-    const entries: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(s)) entries[STATE_PREFIX + key] = value;
-    const existing = await this.ctx.storage.list({ prefix: STATE_PREFIX });
-    const stale = [...existing.keys()].filter((key) => !(key in entries));
-    if (stale.length) await this.ctx.storage.delete(stale);
-    const keys = Object.keys(entries);
+    // Free plan: 100k rows written a day. Unchanged fields are not written again.
+    const written = (this.written ??= new Map());
+    const changed: Record<string, unknown> = {};
+    const seen = new Set<string>();
+    const usage = this.usage(s);
+    for (const [key, value] of Object.entries(s)) {
+      const k = STATE_PREFIX + key;
+      seen.add(k);
+      if (key === "usage") continue; // written last, with this write counted in
+      const text = JSON.stringify(value);
+      if (written.get(k) !== text) {
+        changed[k] = value;
+        written.set(k, text);
+      }
+    }
+    const stale = [...written.keys()].filter((key) => !seen.has(key));
+    if (stale.length) {
+      await this.ctx.storage.delete(stale);
+      for (const key of stale) written.delete(key);
+    }
+    const keys = Object.keys(changed);
+    count(usage, "rowsWritten", keys.length + stale.length + 1);
+    changed[STATE_PREFIX + "usage"] = usage;
+    written.set(STATE_PREFIX + "usage", JSON.stringify(usage));
+    keys.push(STATE_PREFIX + "usage");
     for (let i = 0; i < keys.length; i += 100) {
-      await this.ctx.storage.put(Object.fromEntries(keys.slice(i, i + 100).map((k) => [k, entries[k]])));
+      await this.ctx.storage.put(Object.fromEntries(keys.slice(i, i + 100).map((k) => [k, changed[k]])));
     }
   }
 
   private async ensureAlarm(delayMs = 1000): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > Date.now() + delayMs + CYCLE_MS) await this.ctx.storage.setAlarm(Date.now() + delayMs);
+    if (current === null || current > Date.now() + delayMs + CYCLE_MS) {
+      await this.ctx.storage.setAlarm(Date.now() + delayMs);
+      this.wrote(1);
+    }
   }
 
   async alarm(): Promise<void> {
     // Arm the next tick first, so a failed pass never stops the engine.
     await this.ctx.storage.setAlarm(Date.now() + EXIT_TICK_MS);
     const s = await this.load();
+    const usage = this.usage(s);
+    count(usage, "doRequests");
+    count(usage, "alarms");
+    count(usage, "rowsWritten"); // the alarm itself
     const sinceFull = Date.now() - (s._runner?.lastRunAt ?? 0);
     if (this.fullPassDue || sinceFull >= CYCLE_MS - 2000) {
       this.fullPassDue = false;
@@ -261,7 +304,9 @@ export class AtlasEngine extends DurableObject<Env> {
         missingKeyDetail: "add a Helius API key in Settings",
         dataset: await this.loadDataset(),
         model: await this.loadModel(),
+        usage: this.usage(s),
       });
+      await this.budgetWebhook(s);
       s._runner.lastError = null;
     } catch (error) {
       s._runner.lastError = error instanceof Error ? error.message : "cycle failed";
@@ -285,6 +330,7 @@ export class AtlasEngine extends DurableObject<Env> {
       pollWalletsSoon: () => pollWalletsSoon(s),
       runnerStatus: () => ({ busy: this.busy, lastRunAt: s._runner?.lastRunAt ?? null, lastError: s._runner?.lastError ?? null }),
       heliusConfigured,
+      heliusKey: () => this.helius(),
       emit: () => undefined,
     };
   }
@@ -317,14 +363,23 @@ export class AtlasEngine extends DurableObject<Env> {
     if (!payload) return json({ detail: "Expected JSON." }, 400);
     const s = await this.load();
     const tracking = (s.walletTracking ??= {});
+    if (tracking.webhook && !tracking.webhook.origin) tracking.webhook.origin = new URL(request.url).origin;
     const result = ingestWebhook(tracking, payload, s.watchlist ?? [], Date.now());
+    const usage = this.usage(s);
+    count(usage, "webhooks");
+    count(usage, "heliusCredits", Math.max(1, result.transactions)); // Helius bills each delivered event
     // Only the wallet data changed; writing one value keeps storage writes low.
     await this.ctx.storage.put(STATE_PREFIX + "walletTracking", tracking);
+    this.written?.set(STATE_PREFIX + "walletTracking", JSON.stringify(tracking));
+    this.wrote(1);
     if (result.buys > 0) {
       this.fullPassDue = true;
       const target = Math.max(Date.now() + 2000, (s._runner?.lastRunAt ?? 0) + HOOK_MIN_GAP_MS);
       const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > target) await this.ctx.storage.setAlarm(target);
+      if (current === null || current > target) {
+        await this.ctx.storage.setAlarm(target);
+        this.wrote(1);
+      }
     }
     return json({ ok: true, ...result });
   }
@@ -357,7 +412,7 @@ export class AtlasEngine extends DurableObject<Env> {
     }
     await this.ctx.storage.put(WEBHOOK_KEY, record);
     const tracking = (s.walletTracking ??= {});
-    tracking.webhook = { active: true, enabledAt: Date.now(), deliveries: 0, transactions: 0, events: 0, lastDeliveryAt: null, lastError: null };
+    tracking.webhook = { active: true, enabledAt: Date.now(), origin, deliveries: 0, transactions: 0, events: 0, lastDeliveryAt: null, lastError: null };
     s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "settings", text: `instant wallet alerts on (Helius webhook, ${s.watchlist.length} wallets)` });
   }
 
@@ -372,6 +427,31 @@ export class AtlasEngine extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Free plan guard: near the monthly Helius cap the webhook is removed (each
+   * delivery costs credits) and wallets fall back to paced polling. It comes
+   * back by itself in the next month.
+   */
+  private async budgetWebhook(s: Any): Promise<void> {
+    const tracking = (s.walletTracking ??= {});
+    const usage = this.usage(s);
+    const hook = tracking.webhook;
+    if (hook?.active && heliusNearCap(usage)) {
+      await this.disableWebhook(s, await this.helius());
+      tracking.webhook = { ...tracking.webhook, pausedForMonth: usage.month };
+      s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "settings", text: "instant wallet alerts paused: 95% of this month's Helius credits used; polling continues at a slower pace" });
+    } else if (hook && !hook.active && hook.pausedForMonth && hook.pausedForMonth !== usage.month && (s.watchlist ?? []).length) {
+      const origin = hook.origin;
+      if (!origin) return;
+      try {
+        await this.enableWebhook(s, origin);
+        count(usage, "heliusCredits", 100);
+      } catch (error) {
+        tracking.webhook = { ...hook, lastError: error instanceof Error ? error.message : "webhook not re-created" };
+      }
+    }
+  }
+
   private async loginAllowed(now: number): Promise<{ ok: boolean; record: { failures: number; lockedUntil: number } }> {
     const record = (await this.ctx.storage.get<{ failures: number; lockedUntil: number }>("auth:login")) ?? { failures: 0, lockedUntil: 0 };
     return { ok: record.lockedUntil <= now, record };
@@ -380,6 +460,9 @@ export class AtlasEngine extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     await this.ensureAlarm();
     const url = new URL(request.url);
+    const usage = this.usage(await this.load());
+    count(usage, "doRequests");
+    if (url.pathname.startsWith("/api/")) count(usage, "apiRequests");
     if (url.pathname === "/internal/ensure") return json({ ok: true });
     if (url.pathname === "/health") {
       const s = await this.load();

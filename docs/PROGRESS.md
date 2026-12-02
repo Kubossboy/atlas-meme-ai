@@ -212,6 +212,33 @@ Live on 2026-12-02, 14 of 16 closed trades hit the stop loss: the bot filled all
 
 Verified: 51 browser tests pass (pacing, timing filters). Live: open positions were marked every 15 seconds (07:58:58, 07:59:13, 07:59:28, 07:59:43) between full passes.
 
+## Position detail: candles, holders and token data (cloud and browser modes)
+
+- Tapping a position opens a sheet (bottom sheet on phones) with P&L, a candlestick chart, the token's market data and why the bot bought.
+- Candles: real OHLCV from GeckoTerminal (1m, 5m, 15m, 1h) with volume, entry/stop/TP lines and the bot's fills as markers. The browser fetches them directly. The Worker route `GET /api/v1/positions/{id}/candles?tf=` is the fallback, because GeckoTerminal and DexScreener often answer 429 to Cloudflare's shared IPs. When both fail, candles are built from the bot's own price marks (about one a minute) and labelled as such, without volume.
+- Token data (`GET /api/v1/token-info/{mint}`): holders, top-10 share, dev share, mint and freeze authority, organic score, market cap, FDV, liquidity, pool age, DEX, 5m/1h/6h/24h activity (price, volume, buys, sells, traders, holder change), links. Sources: Jupiter tokens v2 and DexScreener (the browser retries DexScreener itself when the Worker is rate limited).
+- Top 10 holders come from Helius (`getTokenLargestAccounts`, `getTokenSupply`, `getMultipleAccounts`, 3 credits), only for tokens the bot holds or tracks, cached 10 minutes. The pool account is marked; the list can include exchange accounts.
+
+## Free plan limits (cloud mode)
+
+The deployment meters itself against the free plans. `GET /api/v1/usage` and Settings → Free plan usage show today's use, the day's projection and the limit.
+
+| Limit | Free plan | Measured 2026-12-02 (projected per day) |
+| --- | --- | --- |
+| Durable Object requests | 100,000 a day | about 35,000 (alarms 5,760, webhook deliveries about 17,000, dashboard) |
+| Storage rows written | 100,000 a day | about 35,000 |
+| Storage rows read | 5,000,000 a day | under 15,000 |
+| Helius credits | 1,000,000 a month | about 20,000 a day, about 600,000 a month |
+
+What keeps it under:
+
+- A full pass writes only the state fields that changed (was every field every minute).
+- In cloud mode the dashboard polls at most every 15 s, and a hidden tab or locked phone does not poll at all.
+- Helius is paced: the engine may spend 900,000 credits a month, spread evenly over the days left. Wallet polling gets at most 3 times the even pace and stops when today's allowance is used (until 00:00 UTC). Webhook deliveries count against the same budget. At 95% of the month the webhook is removed and comes back by itself next month.
+- Candles and DexScreener data for the detail sheet come from the viewer's browser, not the Worker.
+
+Not metered: Worker requests for static files (the dashboard's own pages and scripts) and Durable Object duration (GB-s). Both are far below their limits at one or two viewers.
+
 ## Known limitations
 
 - Token discovery is DexScreener's latest profile list, not a full scan of every launchpad.

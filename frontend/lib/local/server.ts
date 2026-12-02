@@ -19,6 +19,7 @@ function context(): ApiContext {
     pollWalletsSoon,
     runnerStatus,
     heliusConfigured: Boolean(readKey()),
+    heliusKey: () => readKey(),
     emit: (...channels) => {
       for (const c of channels) window.dispatchEvent(new CustomEvent(`atlas:${c}`));
     },

@@ -6,6 +6,7 @@ import { fetchMarket, jupiterPrices } from "./data.js";
 import { recordSamples, unpricedMints, updateLabels } from "./dataset.js";
 import { runCycle } from "./engine.js";
 import { learningStep } from "./learning.js";
+import { count, heliusPassBudget } from "./usage.js";
 import { BACKUP_POLL_MS, POLL_MS, pollWallets, smartMoney, webhookHealthy } from "./wallets.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -21,6 +22,8 @@ export type CycleOptions = {
   dataset?: Any;
   /** Trained model (model.js); scores signals and trades its own shadow book. */
   model?: Any;
+  /** Free-plan usage meter (usage.js); paces Helius credits over the month. */
+  usage?: Any;
 };
 
 export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
@@ -30,12 +33,14 @@ export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
   let walletError: string | null = null;
   // With a working webhook, wallet buys arrive within seconds; polling is a slow backstop.
   const instant = webhookHealthy(tracking, Date.now());
+  const maxRequests = options.usage ? heliusPassBudget(options.usage, Date.now(), options.walletRequestBudget ?? 20) : options.walletRequestBudget;
   try {
-    await pollWallets(options.heliusKey, tracking, watchlist, Date.now(), {
-      maxRequests: options.walletRequestBudget,
+    const polled = await pollWallets(options.heliusKey, tracking, watchlist, Date.now(), {
+      maxRequests,
       missingKeyDetail: options.missingKeyDetail,
       pollMs: instant ? BACKUP_POLL_MS : POLL_MS,
     });
+    if (options.usage && polled.requests) count(options.usage, "heliusCredits", polled.requests);
   } catch (error) {
     walletError = error instanceof Error ? error.message : "wallet poll failed";
   }

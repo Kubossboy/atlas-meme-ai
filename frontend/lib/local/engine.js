@@ -484,6 +484,7 @@ export function closePosition(state, positionId, quote, now, reason = "manual") 
   const fill = simulateSell(p.quantity, quote, state.config);
   if (fill.status === "rejected") return { ok: false, reason: fill.reason };
   applySell(state, p, fill, reason, now, quote);
+  recordPath(p, now, fill.price, true);
   return { ok: true, closed: p.status === "closed" };
 }
 
@@ -545,6 +546,12 @@ function openPosition(state, signal, quote, now) {
     score: signal.score,
     entryCost: usd(fill.notional + fill.fee),
     entryFactors: Object.fromEntries((signal.factors ?? []).filter((f) => f.used).map((f) => [f.factor, f.score])),
+    entryReasons: (signal.reasons ?? []).slice(0, 6),
+    entryConfidence: signal.confidence ?? null,
+    entrySafety: signal.safety ?? null,
+    entryModelP: signal.model?.p ?? null,
+    // Price path for the position chart: [unix seconds, price], see recordPath.
+    path: [[Math.floor(now / 1000), quote.priceUsd]],
   };
   order.positionId = p.id;
   state.cash = usd(state.cash - fill.notional - fill.fee);
@@ -584,6 +591,7 @@ export function runExits(state, quoteOf, now, options = {}) {
     p.lastPrice = quote.priceUsd;
     p.lastMarkedAt = now;
     p.highWater = Math.max(p.highWater ?? 0, quote.priceUsd);
+    if (options.path) recordPath(p, now, quote.priceUsd);
     const decision = evaluateExit(p, quote.priceUsd, now, c);
     if (!decision) continue;
     const qty = decision.fraction < 1 ? qtyFloor(p.quantity * decision.fraction) : p.quantity;
@@ -595,9 +603,44 @@ export function runExits(state, quoteOf, now, options = {}) {
       continue;
     }
     applySell(state, p, fill, decision.reason, now, quote);
+    if (options.path) recordPath(p, now, fill.price, true);
     exits.push({ id: p.id, action: decision.reason });
   }
   return exits;
+}
+
+const PATH_STEP_S = 60;
+const PATH_MAX = 240;
+const PATHS_KEPT_CLOSED = 40;
+
+/**
+ * One point a minute (plus every sale) for the position chart. Past 240
+ * points every other point is dropped, so a long hold keeps its whole shape
+ * at a coarser step and the stored state stays small.
+ */
+export function recordPath(p, now, price, force = false) {
+  if (!(price > 0)) return;
+  const t = Math.floor(now / 1000);
+  // positions opened before paths existed start from their entry
+  p.path ??= p.openedAt && p.entryPrice > 0 && Math.floor(p.openedAt / 1000) < t ? [[Math.floor(p.openedAt / 1000), p.entryPrice]] : [];
+  const last = p.path[p.path.length - 1];
+  if (last && t <= last[0]) {
+    if (force) last[1] = price;
+    return;
+  }
+  if (!force && last && t - last[0] < PATH_STEP_S) return;
+  p.path.push([t, price]);
+  if (p.path.length > PATH_MAX) p.path = p.path.filter((_, i) => i === 0 || i % 2 === 1 || i === p.path.length - 1);
+}
+
+/** Drops chart paths of older closed positions (the ledger itself is untouched). */
+function prunePaths(state) {
+  let closed = 0;
+  for (const p of state.positions) {
+    if (p.status !== "closed" || !p.path) continue;
+    closed += 1;
+    if (closed > PATHS_KEPT_CLOSED) delete p.path;
+  }
 }
 
 /** Open paper positions for the BUY signals that pass every limit. */
@@ -650,7 +693,8 @@ export function runCycle(state, market, now) {
     ageSeconds: t?.observedAt != null ? Math.max(0, (now - t.observedAt) / 1000) : null,
   });
 
-  const exits = state.status !== "stopped" ? runExits(state, (mint) => quoteFor(byMint.get(mint)), now) : [];
+  const exits = state.status !== "stopped" ? runExits(state, (mint) => quoteFor(byMint.get(mint)), now, { path: true }) : [];
+  prunePaths(state);
 
   const tradeable = market.tokens.filter((t) => (t.liquidityUsd ?? 0) >= 10000).length;
   const regime = marketRegime(state.solPrices.map((x) => x.price), tradeable);
