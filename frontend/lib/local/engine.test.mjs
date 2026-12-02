@@ -195,7 +195,7 @@ test("Jupiter audit maps revoked, active, and unknown authorities", async () => 
     ],
     1,
   );
-  assert.deepEqual(out.BONK, { mintAuthorityActive: false, freezeAuthorityActive: false, holderTopPct: 0.304, checkedAt: 1 });
+  assert.deepEqual(out.BONK, { mintAuthorityActive: false, freezeAuthorityActive: false, holderTopPct: 0.304, holderCount: null, organicScore: null, checkedAt: 1 });
   assert.equal(out.USDC.mintAuthorityActive, true);
   assert.equal(out.USDC.freezeAuthorityActive, true);
   assert.deepEqual([out.NEW.mintAuthorityActive, out.NEW.holderTopPct], [null, null]);

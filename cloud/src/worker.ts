@@ -8,6 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 
 import { type ApiContext, LocalApiError, handleApi } from "../../frontend/lib/local/api-core";
 import { cycleOnce, pollWalletsSoon } from "../../frontend/lib/local/cycle";
+import { FEATURES, newDataset, takeDone } from "../../frontend/lib/local/dataset.js";
 import { newState } from "../../frontend/lib/local/engine.js";
 import { ingestWebhook, testKey } from "../../frontend/lib/local/wallets.js";
 import {
@@ -47,6 +48,11 @@ const WEBHOOK_KEY = "secret:webhook";
 /** A watched-wallet buy pulls the next pass forward, but never closer than this to the last one. */
 const HOOK_MIN_GAP_MS = 15_000;
 const HOOK_MAX_BYTES = 4_000_000;
+/** ML dataset: samples still being followed, the chunk index, and finished samples per UTC hour. */
+const ML_PENDING = "ml:pending";
+const ML_INDEX = "ml:index";
+const ML_CHUNK = "ml:chunk:";
+const ML_KEEP_DAYS = 120;
 
 const SECURITY_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -67,6 +73,56 @@ export class AtlasEngine extends DurableObject<Env> {
   private state: Any | null = null;
   private busy = false;
   private heliusKey: string | null | undefined;
+  private dataset: Any | null = null;
+  private chunk: { key: string; rows: Any[] } | null = null;
+
+  private async loadDataset(): Promise<Any> {
+    this.dataset ??= (await this.ctx.storage.get<Any>(ML_PENDING)) ?? newDataset();
+    return this.dataset;
+  }
+
+  /** Appends finished samples to this hour's chunk and saves the dataset. */
+  private async saveDataset(): Promise<void> {
+    const ds = this.dataset;
+    if (!ds) return;
+    const rows = takeDone(ds);
+    if (rows.length) {
+      const key = ML_CHUNK + new Date().toISOString().slice(0, 13);
+      if (this.chunk?.key !== key) this.chunk = { key, rows: (await this.ctx.storage.get<Any[]>(key)) ?? [] };
+      this.chunk.rows.push(...rows);
+      const index = (await this.ctx.storage.get<Record<string, number>>(ML_INDEX)) ?? {};
+      index[key] = this.chunk.rows.length;
+      const cutoff = ML_CHUNK + new Date(Date.now() - ML_KEEP_DAYS * 86400e3).toISOString().slice(0, 13);
+      const old = Object.keys(index).filter((k) => k < cutoff);
+      for (const k of old) delete index[k];
+      if (old.length) await this.ctx.storage.delete(old);
+      await this.ctx.storage.put({ [key]: this.chunk.rows, [ML_INDEX]: index });
+    }
+    await this.ctx.storage.put(ML_PENDING, ds);
+  }
+
+  private async datasetResponse(url: URL): Promise<Response> {
+    const chunk = url.searchParams.get("chunk");
+    if (chunk) {
+      if (!/^ml:chunk:\d{4}-\d{2}-\d{2}T\d{2}$/.test(chunk)) return json({ detail: "Unknown chunk." }, 404);
+      const rows = (await this.ctx.storage.get<Any[]>(chunk)) ?? [];
+      return new Response(rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""), {
+        headers: { ...SECURITY_HEADERS, "content-type": "application/x-ndjson; charset=utf-8" },
+      });
+    }
+    const ds = await this.loadDataset();
+    const index = (await this.ctx.storage.get<Record<string, number>>(ML_INDEX)) ?? {};
+    const chunks = Object.entries(index).sort(([a], [b]) => a.localeCompare(b)).map(([key, count]) => ({ key, count }));
+    return json({
+      features: FEATURES,
+      label: "y = 1 when the price rose 20% before it fell 15% within 60 minutes of the sample",
+      stats: ds.stats,
+      pending: ds.pending.length,
+      labeled_total: chunks.reduce((a, c) => a + c.count, 0),
+      last_error: ds.lastError ?? null,
+      chunks,
+    });
+  }
 
   private async helius(): Promise<string> {
     if (this.env.HELIUS_API_KEY) return this.env.HELIUS_API_KEY;
@@ -129,6 +185,7 @@ export class AtlasEngine extends DurableObject<Env> {
         heliusKey: await this.helius(),
         walletRequestBudget: WALLET_REQUEST_BUDGET,
         missingKeyDetail: "add a Helius API key in Settings",
+        dataset: await this.loadDataset(),
       });
       s._runner.lastError = null;
     } catch (error) {
@@ -137,6 +194,7 @@ export class AtlasEngine extends DurableObject<Env> {
       s._runner.lastRunAt = Date.now();
       this.busy = false;
       await this.persist();
+      await this.saveDataset().catch(() => undefined);
     }
   }
 
@@ -254,6 +312,7 @@ export class AtlasEngine extends DurableObject<Env> {
     const p = url.pathname.replace(/^\/api\/v1/, "");
     // Helius posts here with the secret auth header; no cookie or CSRF token.
     if (p === "/hooks/helius" && method === "POST") return this.receiveWebhook(request);
+    if (p === "/ml/dataset" && method === "GET") return this.datasetResponse(url);
     const password = this.env.ATLAS_ADMIN_PASSWORD;
     const owner = await verifySession(password, readCookie(request, SESSION_COOKIE));
     const csrfCookie = readCookie(request, CSRF_COOKIE);

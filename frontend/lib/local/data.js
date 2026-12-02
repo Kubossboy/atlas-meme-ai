@@ -46,6 +46,18 @@ export function tokensFromPairs(pairs, observedAt) {
       marketCap: num(pair.marketCap ?? pair.fdv),
       pairUrl: pair.url ?? null,
       observedAt,
+      // Short-term detail for the ML dataset (null when the provider omits it).
+      priceChange5m: num(pair.priceChange?.m5),
+      priceChange1h: num(pair.priceChange?.h1),
+      priceChange6h: num(pair.priceChange?.h6),
+      volume5m: num(pair.volume?.m5),
+      volume1h: num(pair.volume?.h1),
+      buys5m: num(pair.txns?.m5?.buys),
+      sells5m: num(pair.txns?.m5?.sells),
+      buys1h: num(pair.txns?.h1?.buys),
+      sells1h: num(pair.txns?.h1?.sells),
+      pairCreatedAt: num(pair.pairCreatedAt),
+      source: "dexscreener",
     };
     const current = best.get(row.mint);
     if (!current || (row.liquidityUsd ?? 0) > (current.liquidityUsd ?? 0)) best.set(row.mint, row);
@@ -107,6 +119,8 @@ export function auditsFromJupiter(rows, checkedAt) {
       mintAuthorityActive: authorityFlag(audit.mintAuthorityDisabled, t.mintAuthority),
       freezeAuthorityActive: authorityFlag(audit.freezeAuthorityDisabled, t.freezeAuthority),
       holderTopPct: top == null ? null : top / 100,
+      holderCount: num(t.holderCount),
+      organicScore: num(t.organicScore),
       checkedAt,
     };
   }
@@ -127,7 +141,7 @@ const DEX_BACKOFF_MS = 3 * 60e3;
 const CACHE_TTL_MS = 30 * 60e3;
 
 /** Jupiter prices for up to 50 mints per request: { mint: usdPrice }. */
-async function jupiterPrices(mints) {
+export async function jupiterPrices(mints) {
   const out = {};
   for (let i = 0; i < mints.length; i += 50) {
     const body = await getJson(`${JUP_PRICE}?ids=${mints.slice(i, i + 50).join(",")}`);
@@ -141,6 +155,8 @@ async function jupiterPrices(mints) {
 
 const NOT_MEMES = new Set(["xstocks", "stocks", "rwa", "equities", "lst", "stablecoin"]);
 const QUOTES = new Set([SOL_MINT, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]);
+
+const sumOrNull = (a, b) => (num(a) == null && num(b) == null ? null : (num(a) ?? 0) + (num(b) ?? 0));
 
 /** A Jupiter tokens v2 row as a market row (24h change is already percent). */
 export function tokenFromJupiter(t, observedAt) {
@@ -157,6 +173,19 @@ export function tokenFromJupiter(t, observedAt) {
     marketCap: num(t.mcap ?? t.fdv),
     pairUrl: null,
     observedAt,
+    priceChange5m: num(t.stats5m?.priceChange),
+    priceChange1h: num(t.stats1h?.priceChange),
+    priceChange6h: num(t.stats6h?.priceChange),
+    volume5m: sumOrNull(t.stats5m?.buyVolume, t.stats5m?.sellVolume),
+    volume1h: sumOrNull(t.stats1h?.buyVolume, t.stats1h?.sellVolume),
+    buys5m: num(t.stats5m?.numBuys),
+    sells5m: num(t.stats5m?.numSells),
+    buys1h: num(t.stats1h?.numBuys),
+    sells1h: num(t.stats1h?.numSells),
+    pairCreatedAt: t.firstPool?.createdAt ? Date.parse(t.firstPool.createdAt) || null : null,
+    holderCount: num(t.holderCount),
+    organicScore: num(t.organicScore),
+    source: "jupiter",
   };
 }
 

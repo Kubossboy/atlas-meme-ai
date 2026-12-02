@@ -2,7 +2,8 @@
 // Worker (cloud/): poll watched wallets through Helius, fetch the market,
 // score, and run the paper cycle. Paper only: nothing here signs or sends.
 
-import { fetchMarket } from "./data.js";
+import { fetchMarket, jupiterPrices } from "./data.js";
+import { recordSamples, unpricedMints, updateLabels } from "./dataset.js";
 import { runCycle } from "./engine.js";
 import { learningStep } from "./learning.js";
 import { BACKUP_POLL_MS, POLL_MS, pollWallets, smartMoney, webhookHealthy } from "./wallets.js";
@@ -16,6 +17,8 @@ export type CycleOptions = {
   walletRequestBudget?: number;
   /** Message shown when there is no Helius key. */
   missingKeyDetail?: string;
+  /** ML dataset (dataset.js) to record samples and labels into; cloud mode only. */
+  dataset?: Any;
 };
 
 export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
@@ -60,6 +63,22 @@ export async function cycleOnce(s: Any, options: CycleOptions): Promise<void> {
   const learned = learningStep(s, snapshot, Date.now());
   if (learned) {
     s.log.unshift({ id: s.nextId++, at: Date.now(), kind: "learning", text: `strategy ${learned.kind}: ${learned.notes.join("; ")}` });
+  }
+  if (options.dataset) await collectDataset(options.dataset, s, snapshot);
+}
+
+/** Records new ML samples and follows older ones; errors never stop the cycle. */
+async function collectDataset(ds: Any, s: Any, snapshot: Any): Promise<void> {
+  const now = Date.now();
+  try {
+    recordSamples(ds, snapshot, s.lastSignals, s.lastRegime, s.authorities, now);
+    const prices: Record<string, number> = {};
+    for (const t of snapshot.tokens ?? []) if (t.priceUsd > 0) prices[t.mint] = t.priceUsd;
+    const missing = unpricedMints(ds, snapshot.tokens).slice(0, 100);
+    if (missing.length) Object.assign(prices, await jupiterPrices(missing).catch(() => ({})));
+    updateLabels(ds, prices, Date.now());
+  } catch (error) {
+    ds.lastError = error instanceof Error ? error.message : "dataset step failed";
   }
 }
 
