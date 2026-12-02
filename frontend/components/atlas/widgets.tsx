@@ -96,15 +96,23 @@ function PriceRange({ position }: { position: Position }) {
   );
 }
 
-function TokenCell({ mint, symbol, sub }: { mint: string | null; symbol: string | null; sub?: string }) {
-  return (
-    <Link href={`/tokens?mint=${mint ?? ""}`} className="group flex items-center gap-2.5">
+function TokenCell({ mint, symbol, sub, link = true }: { mint: string | null; symbol: string | null; sub?: string; link?: boolean }) {
+  const inner = (
+    <>
       <TokenAvatar symbol={symbol} />
       <span className="flex min-w-0 flex-col leading-tight">
         <span className="truncate font-medium group-hover:underline">{symbol ?? short(mint)}</span>
         <span className="truncate font-mono text-[11px] text-muted-foreground">{sub ?? short(mint)}</span>
       </span>
+    </>
+  );
+  // Inside a position row the whole row opens the position detail, so the name is not a link.
+  return link ? (
+    <Link href={`/tokens?mint=${mint ?? ""}`} className="group flex items-center gap-2.5">
+      {inner}
     </Link>
+  ) : (
+    <span className="group flex items-center gap-2.5">{inner}</span>
   );
 }
 
@@ -181,7 +189,7 @@ export function PositionsTable({
               onKeyDown={(event) => (event.key === "Enter" || event.key === " ") && setSelected(position)}
             >
               <div className="flex items-center justify-between gap-2">
-                <TokenCell mint={position.mint} symbol={position.symbol} sub={closed ? position.exit_reason ?? undefined : `opened ${ago(position.opened_at)}`} />
+                <TokenCell link={false} mint={position.mint} symbol={position.symbol} sub={closed ? position.exit_reason ?? undefined : `opened ${ago(position.opened_at)}`} />
                 <div className="flex flex-col items-end">
                   <Pnl value={pnl}>{signedUsd(pnl)}</Pnl>
                   <span className="font-mono text-[11px] text-muted-foreground">{usd(closed ? entrySize(position) : position.market_value_usd)}</span>
@@ -215,7 +223,7 @@ export function PositionsTable({
             {positions.map((position) => (
               <TableRow key={position.id} className="cursor-pointer" onClick={() => setSelected(position)} title="Show chart and details">
                 <TableCell>
-                  <TokenCell mint={position.mint} symbol={position.symbol} sub={`#${position.id}`} />
+                  <TokenCell link={false} mint={position.mint} symbol={position.symbol} sub={`#${position.id}`} />
                 </TableCell>
                 <TableCell className="text-right font-mono tabular-nums">{price(position.entry_price)}</TableCell>
                 <TableCell className="text-right font-mono tabular-nums">

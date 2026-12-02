@@ -66,6 +66,8 @@ type Detail = {
   exit_reason: string | null;
   opened_at: string;
   closed_at: string | null;
+  /** Server fallback for candles; set for tokens without a position. */
+  candles_url?: string;
   score: number | null;
   entry_confidence: number | null;
   entry_safety: number | null;
@@ -287,11 +289,13 @@ function useCandles(detail: Detail, tf: string): Resource<CandleData> {
     data: CandleData | null;
     failed: boolean;
   }>({ key: "", data: null, failed: false });
-  const key = `${detail.id}:${tf}`;
+  const key = `${detail.candles_url ?? detail.id}:${tf}`;
   const browserFailed = state.key === key && state.failed && !state.data;
   // The Worker is asked only when the browser could not reach GeckoTerminal.
   const server = useApi<CandleData>(
-    browserFailed ? `/api/v1/positions/${detail.id}/candles?tf=${tf}` : null,
+    browserFailed
+      ? `${detail.candles_url ?? `/api/v1/positions/${detail.id}/candles`}?tf=${tf}`
+      : null,
     60000,
   );
   useEffect(() => {
@@ -300,7 +304,7 @@ function useCandles(detail: Detail, tf: string): Resource<CandleData> {
       fetchCandles(detail.mint, {
         pairUrl: detail.token?.pair_url ?? null,
         timeframe: tf,
-        from: Date.parse(detail.opened_at),
+        from: detail.opened_at ? Date.parse(detail.opened_at) : null,
         to: detail.closed_at ? Date.parse(detail.closed_at) : null,
         cache: BROWSER_CANDLES,
       })
@@ -562,7 +566,7 @@ function CandleChart({ detail }: { detail: Detail }) {
           ))}
         </div>
         <span className="text-[11px] text-muted-foreground">
-          {fromPath
+          {fromPath && rows.length >= 2
             ? "candles: the bot's own price marks"
             : "candles: GeckoTerminal"}
         </span>
@@ -580,8 +584,12 @@ function CandleChart({ detail }: { detail: Detail }) {
           role="img"
           aria-label={`${tf} candles of ${detail.symbol ?? "the token"}`}
         />
-      ) : candles.error ? (
+      ) : candles.error && detail.path.length >= 2 ? (
         <PositionChart detail={detail} />
+      ) : candles.error ? (
+        <div className="flex h-[120px] items-center justify-center text-center text-xs text-muted-foreground">
+          {candles.error}
+        </div>
       ) : (
         <div className="flex h-[260px] items-center justify-center text-xs text-muted-foreground">
           {candles.loading ? "Loading candles" : "No candles for this period"}
@@ -1142,18 +1150,20 @@ function Body({ detail }: { detail: Detail }) {
 }
 
 /** Bottom sheet on phones, centered panel on wider screens. */
-export function PositionDetail({
-  id,
-  symbol,
+/** Bottom sheet on phones, centered panel on wider screens; Escape closes it. */
+function Sheet({
+  title,
+  subtitle,
+  label,
   onClose,
+  children,
 }: {
-  id: number;
-  symbol: string | null;
+  title: string;
+  subtitle: string;
+  label: string;
   onClose: () => void;
+  children: React.ReactNode;
 }) {
-  const detail = useApi<Detail>(`/api/v1/positions/${id}`, 15000, [
-    "paper_trades",
-  ]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -1172,18 +1182,14 @@ export function PositionDetail({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={`Position ${symbol ?? id}`}
+        aria-label={label}
         className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-background sm:max-w-2xl sm:rounded-2xl"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div className="flex min-w-0 flex-col">
-            <span className="truncate font-semibold">
-              {symbol ?? "Position"}
-            </span>
-            <span className="text-[11px] text-muted-foreground">
-              paper position #{id}
-            </span>
+            <span className="truncate font-semibold">{title}</span>
+            <span className="truncate text-[11px] text-muted-foreground">{subtitle}</span>
           </div>
           <button
             type="button"
@@ -1195,9 +1201,129 @@ export function PositionDetail({
           </button>
         </div>
         <div className="overflow-y-auto px-4 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
-          <Loaded resource={detail}>{(body) => <Body detail={body} />}</Loaded>
+          {children}
         </div>
       </div>
     </div>
+  );
+}
+
+export function PositionDetail({
+  id,
+  symbol,
+  onClose,
+}: {
+  id: number;
+  symbol: string | null;
+  onClose: () => void;
+}) {
+  const detail = useApi<Detail>(`/api/v1/positions/${id}`, 15000, [
+    "paper_trades",
+  ]);
+  return (
+    <Sheet
+      title={symbol ?? "Position"}
+      subtitle={`paper position #${id}`}
+      label={`Position ${symbol ?? id}`}
+      onClose={onClose}
+    >
+      <Loaded resource={detail}>{(body) => <Body detail={body} />}</Loaded>
+    </Sheet>
+  );
+}
+
+type TokenSignal = {
+  mint: string;
+  symbol: string | null;
+  name: string | null;
+  price_usd: string | number | null;
+  safety: {
+    action: string;
+    score: number | null;
+    risk_score: number | null;
+    evidence: { confirmed_facts?: string[]; risk_indicators?: string[]; unknown?: string[] } | null;
+  } | null;
+  pair_url?: string | null;
+};
+
+/** A scanned token: candles, market data, holders and the bot's latest decision. */
+export function TokenSheet({ mint, onClose }: { mint: string; onClose: () => void }) {
+  const token = useApi<TokenSignal>(`/api/v1/tokens/${mint}`, 30000, ["signals"]);
+  const t = token.data;
+  // Candle chart without a position: no levels, fills or price record.
+  const subject = useMemo(
+    () =>
+      ({
+        id: -1,
+        mint,
+        symbol: t?.symbol ?? null,
+        status: "watch",
+        entry_price: null,
+        stop_price: null,
+        partial_take_profit_price: null,
+        take_profit_price: null,
+        trailing_stop_pct: null,
+        high_water_price: null,
+        partial_taken: false,
+        opened_at: null,
+        closed_at: null,
+        path: [],
+        fills: [],
+        token: { pair_url: t?.pair_url ?? null },
+        candles_url: `/api/v1/tokens/${mint}/candles`,
+      }) as unknown as Detail,
+    [mint, t?.symbol, t?.pair_url],
+  );
+  return (
+    <Sheet
+      title={t?.symbol ?? "Token"}
+      subtitle={t?.name ?? `${mint.slice(0, 4)}…${mint.slice(-4)}`}
+      label={`Token ${t?.symbol ?? mint}`}
+      onClose={onClose}
+    >
+      <div className="flex flex-col gap-5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <span className="font-mono text-2xl tabular-nums">{t ? price(t.price_usd) : EMPTY}</span>
+          {t?.safety ? (
+            <span className="flex items-center gap-2 text-sm">
+              <span className="rounded-full border border-border px-2.5 py-0.5 font-medium">{t.safety.action}</span>
+              <span className="font-mono text-xs text-muted-foreground">
+                score {num(t.safety.score, 0)} · risk {num(t.safety.risk_score, 0)}
+              </span>
+            </span>
+          ) : null}
+        </div>
+        <CandleChart detail={subject} />
+        <div className="flex flex-col gap-2">
+          <span className="text-sm font-medium">Token</span>
+          <TokenFacts mint={mint} />
+        </div>
+        {t?.safety?.evidence ? (
+          <div className="flex flex-col gap-2">
+            <span className="text-sm font-medium">Bot&apos;s checks</span>
+            <ul className="flex flex-col gap-1 text-xs">
+              {t.safety.evidence.confirmed_facts?.map((fact) => <li key={fact}>Confirmed: {fact}</li>)}
+              {t.safety.evidence.risk_indicators?.map((risk) => (
+                <li key={risk} className="text-loss">
+                  Risk: {risk}
+                </li>
+              ))}
+              {t.safety.evidence.unknown?.length ? (
+                <li className="text-muted-foreground">Unknown: {t.safety.evidence.unknown.join(", ")}</li>
+              ) : null}
+            </ul>
+          </div>
+        ) : null}
+        <p className="break-all font-mono text-[11px] text-muted-foreground">{mint}</p>
+        <div className="flex flex-wrap gap-4 text-sm">
+          <a href={t?.pair_url ?? `https://dexscreener.com/solana/${mint}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
+            DexScreener <ExternalLink className="size-3.5" aria-hidden />
+          </a>
+          <a href={`https://solscan.io/token/${mint}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
+            Solscan <ExternalLink className="size-3.5" aria-hidden />
+          </a>
+        </div>
+      </div>
+    </Sheet>
   );
 }

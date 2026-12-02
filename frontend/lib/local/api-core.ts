@@ -588,6 +588,18 @@ export async function handleApi(ctx: ApiContext, method: string, path: string, b
     }));
     return page(rows, url, "tokens from the last pass", "no tokens collected yet; the first pass runs when the page opens");
   }
+  const tokenCandles = p.match(/^\/tokens\/([1-9A-HJ-NP-Za-km-z]{32,44})\/candles$/);
+  if (tokenCandles && m === "GET") {
+    const mint = tokenCandles[1];
+    const t = ((s.lastTokens as Any[] | undefined) ?? []).find((x) => x.mint === mint);
+    if (!t) throw new LocalApiError(404, "token not found in the last pass");
+    try {
+      const result = await fetchCandles(mint, { pairUrl: t.pairUrl ?? null, timeframe: url.searchParams.get("tf") ?? "5m", cache: CANDLE_CACHE });
+      return { ...result, source: "GeckoTerminal" };
+    } catch (error) {
+      throw new LocalApiError(502, `Candles unavailable: ${error instanceof Error ? error.message : "request failed"}`);
+    }
+  }
   const tokenMatch = p.match(/^\/tokens\/([1-9A-HJ-NP-Za-km-z]{32,44})$/);
   if (tokenMatch) {
     const t = (s.lastTokens as Any[]).find((x) => x.mint === tokenMatch[1]);
@@ -602,6 +614,7 @@ export async function handleApi(ctx: ApiContext, method: string, path: string, b
       quality: "live",
       provider: "dexscreener",
       observed_at: iso(t.observedAt),
+      pair_url: t.pairUrl ?? null,
       safety: sig
         ? {
             action: sig.action,

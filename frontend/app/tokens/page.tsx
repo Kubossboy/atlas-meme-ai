@@ -5,13 +5,14 @@ import { Suspense, useMemo, useState } from "react";
 
 import { Radar } from "lucide-react";
 
+import { TokenSheet } from "@/components/atlas/position-detail";
 import { ChangeChip, EmptyState, Loaded, Meter, PageHeader, Section, Status, TokenAvatar } from "@/components/atlas/ui";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { EMPTY, ago, compactUsd, num, price, short, toNum } from "@/lib/format";
+import { EMPTY, ago, compactUsd, price, short, toNum } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
-import type { Page, TokenDetail, TokenRow } from "@/lib/types";
+import type { Page, TokenRow } from "@/lib/types";
 
 type SortKey = "liquidity" | "volume" | "market_cap" | "momentum" | "score" | "safety" | "age";
 
@@ -42,82 +43,6 @@ function sortValue(row: TokenRow, key: SortKey): number {
     case "age":
       return new Date(row.observed_at ?? row.retrieved_at).getTime();
   }
-}
-
-function TokenDetailPanel({ mint, onClose }: { mint: string; onClose: () => void }) {
-  const detail = useApi<TokenDetail>(`/api/v1/tokens/${mint}`, 15000);
-  return (
-    <Section
-      title="Token details"
-      actions={
-        <button type="button" className="text-xs text-muted-foreground underline" onClick={onClose}>
-          Close details
-        </button>
-      }
-    >
-      <Loaded resource={detail}>
-        {(token) => (
-          <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 text-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-base font-semibold">{token.symbol ?? "Unknown"}</span>
-              <span className="text-muted-foreground">{token.name}</span>
-              <Status value={token.quality} />
-            </div>
-            <p className="break-all font-mono text-xs text-muted-foreground">{token.mint}</p>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <div>
-                <p className="text-xs text-muted-foreground">Price</p>
-                <p className="font-mono">{price(token.price_usd)}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Liquidity</p>
-                <p className="font-mono">{compactUsd(token.liquidity_usd)}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Provider</p>
-                <p>{token.provider ?? EMPTY}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Observed</p>
-                <p>{ago(token.observed_at)}</p>
-              </div>
-            </div>
-            {token.safety ? (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2">
-                  <span>Latest decision</span>
-                  <Status value={token.safety.action} />
-                  <span className="font-mono text-xs">
-                    score {num(token.safety.score, 1)} · risk {num(token.safety.risk_score, 0)}
-                  </span>
-                </div>
-                {token.safety.evidence ? (
-                  <ul className="flex flex-col gap-1 text-xs">
-                    {token.safety.evidence.confirmed_facts?.map((fact) => (
-                      <li key={fact}>Confirmed: {fact}</li>
-                    ))}
-                    {token.safety.evidence.risk_indicators?.map((risk) => (
-                      <li key={risk} className="text-loss">
-                        Risk: {risk}
-                      </li>
-                    ))}
-                    {token.safety.evidence.unknown?.length ? (
-                      <li className="text-muted-foreground">Unknown: {token.safety.evidence.unknown.join(", ")}</li>
-                    ) : null}
-                  </ul>
-                ) : null}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">No signal scored for this token yet.</p>
-            )}
-            <p className="text-xs text-muted-foreground">
-              Holder distribution is unavailable: no configured provider returns holder balances.
-            </p>
-          </div>
-        )}
-      </Loaded>
-    </Section>
-  );
 }
 
 function Scanner() {
@@ -157,7 +82,7 @@ function Scanner() {
         icon={Radar}
         description="Solana tokens discovered from DexScreener's latest profiles, with the latest stored snapshot and signal for each."
       />
-      {selected ? <TokenDetailPanel mint={selected} onClose={() => select(null)} /> : null}
+      {selected ? <TokenSheet mint={selected} onClose={() => select(null)} /> : null}
       <Section title="Discovered tokens">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="flex flex-col gap-1">
